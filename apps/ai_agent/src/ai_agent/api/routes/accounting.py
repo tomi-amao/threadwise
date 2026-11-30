@@ -1358,8 +1358,11 @@ async def update_transaction(
     guess; metadata.account_code is kept in step for display.
 
     Re-journaling logic (when re_journal=true):
-    - If account_code changes: reverse existing expense journal, recreate. A draft
-      journal is rewritten in place instead (journal_action "recreated").
+    - If account_code changes: write the journal on the new account, then void the
+      old one if it is a different journal. If the write fails nothing in the
+      ledger changes, the account is put back and the response is a 502.
+      journal_action is "reversed_and_recreated" for a posted journal and
+      "recreated" for a draft.
     - If excluded_reason is set (non-empty): reverse existing journal if present.
     - If excluded_reason is cleared (''/null): offer to recreate journal
       (returns re_journal_needed=true in response for the UI to handle).
@@ -1471,61 +1474,78 @@ async def update_transaction(
             request.excluded_reason is not None and request.excluded_reason == ""
         )
 
-        if (
-            request.re_journal
-            and existing_journal
-            and account_code_changed
-            and not being_excluded
-            and existing_journal.get("status") == "draft"
-        ):
-            # A draft was never counted in any balance, so there is nothing to reverse
-            # (reverse_journal refuses one): rewrite it in place under the new account.
+        def _restore_meta():
+            return (
+                client.table("financial_transactions")
+                .update({"metadata": old_meta})
+                .eq("id", transaction_id)
+                .eq("entity_id", entity_id)
+                .execute()
+            )
+
+        if request.re_journal and existing_journal and being_excluded:
+            # Reverse the journal since transaction is now excluded
+            try:
+                await journal_service.reverse_journal(
+                    UUID(entity_id), UUID(existing_journal["id"])
+                )
+                journal_action = "reversed"
+            except (JournalError, Exception) as e:
+                logger.warning(
+                    "Could not reverse journal %s: %s", existing_journal["id"], e
+                )
+        elif request.re_journal and existing_journal and account_code_changed:
+            # Write the journal on the new account first, and only then void the old
+            # one: voiding first meant any failure to write left the transaction with
+            # no journal at all. force=True because the idempotency check would
+            # otherwise hand back the existing journal unchanged. The write is an
+            # upsert on (source, journal type), so when the old journal has the same
+            # type (the usual case) it is replaced in place, in one database
+            # transaction, and there is nothing left to void.
+            old_id = str(existing_journal["id"])
+            old_status = existing_journal.get("status")
             try:
                 new_journal = await journal_service.create_expense_journal(
                     UUID(entity_id), UUID(transaction_id), force=True
                 )
-                journal_action = "recreated"
             except (JournalError, Exception) as je:
-                logger.warning("Could not rewrite draft journal: %s", je)
-        elif request.re_journal and existing_journal:
-            if being_excluded:
-                # Reverse the journal since transaction is now excluded
+                logger.error(
+                    "Could not move transaction %s to account %s: %s",
+                    transaction_id,
+                    account_code,
+                    je,
+                )
+                await asyncio.to_thread(_restore_meta)
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"Could not post the journal to {account_code}, so its "
+                        f"journal and account were left as they were: {je}"
+                    ),
+                )
+            new_id = str((new_journal or {}).get("id") or "")
+            if new_id and new_id != old_id and old_status == "posted":
+                # A different journal (an invoice split, say): void the old one, and
+                # if that fails void the new one too rather than count it twice.
                 try:
-                    await journal_service.reverse_journal(
-                        UUID(entity_id), UUID(existing_journal["id"])
-                    )
-                    journal_action = "reversed"
+                    await journal_service.reverse_journal(UUID(entity_id), UUID(old_id))
                 except (JournalError, Exception) as e:
-                    logger.warning(
-                        "Could not reverse journal %s: %s", existing_journal["id"], e
-                    )
-            elif account_code_changed:
-                # Reverse and recreate with new account
-                try:
-                    await journal_service.reverse_journal(
-                        UUID(entity_id), UUID(existing_journal["id"])
-                    )
-                    journal_action = "reversed_and_recreated"
-                    # Recreate expense journal for the updated transaction.
-                    # force=True is required here: reverse_journal soft-voids
-                    # (never deletes) the old journal, so without it
-                    # create_expense_journal's own idempotency check would
-                    # find that same now-reversed journal and hand it back
-                    # unchanged instead of creating one under the new account
-                    # — silently leaving the transaction journaled under its
-                    # old, wrong account despite journal_action claiming
-                    # "reversed_and_recreated".
-                    try:
-                        new_journal = await journal_service.create_expense_journal(
-                            UUID(entity_id), UUID(transaction_id), force=True
+                    logger.error("Could not reverse journal %s: %s", old_id, e)
+                    if (new_journal or {}).get("status") == "posted":
+                        await journal_service.reverse_journal(
+                            UUID(entity_id), UUID(new_id)
                         )
-                    except (JournalError, Exception) as je:
-                        logger.warning("Could not recreate journal: %s", je)
-                        journal_action = "reversed_only"
-                except (JournalError, Exception) as e:
-                    logger.warning(
-                        "Could not reverse journal %s: %s", existing_journal["id"], e
+                    await asyncio.to_thread(_restore_meta)
+                    raise HTTPException(
+                        status_code=502,
+                        detail=(
+                            "Could not replace the existing journal, so it was "
+                            f"left as it was: {e}"
+                        ),
                     )
+            journal_action = (
+                "recreated" if old_status == "draft" else "reversed_and_recreated"
+            )
 
         elif being_unexcluded and not existing_journal:
             re_journal_needed = True

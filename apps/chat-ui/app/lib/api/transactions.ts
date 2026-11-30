@@ -213,8 +213,15 @@ export async function updateTransaction(
     }
   );
   if (!response.ok) {
+    // The agent's reason, e.g. why a journal could not be moved to the chosen account.
     const text = await response.text();
-    throw new Error(`Failed to update transaction: ${text}`);
+    let message = text;
+    try {
+      message = (JSON.parse(text) as { detail?: string }).detail ?? text;
+    } catch {
+      /* not JSON: keep the text */
+    }
+    throw new Error(message);
   }
   return response.json();
 }

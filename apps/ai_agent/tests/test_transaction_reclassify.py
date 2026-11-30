@@ -9,7 +9,7 @@ The route runs for real over the journal service's stand-in database (test_journ
 """
 
 from typing import Any, Dict, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -137,3 +137,62 @@ def test_an_account_that_cannot_be_posted_to_changes_nothing(ledger, number):
     assert lines(live_journal(ledger, tid)) == before
     assert ledger.txns[str(tid)]["description"] == "Shopify"
     assert "ledger_account" not in ledger.txns[str(tid)]["metadata"]
+
+
+def test_a_failed_write_leaves_the_journal_and_the_account_as_they_were(
+    ledger, monkeypatch
+):
+    # As when the database refused the write: the old journal was voided first, so the
+    # transaction was left with no journal while the drawer reported a partial success.
+    tid = journaled(ledger)
+    before = live_journal(ledger, tid)
+    before_lines = lines(before)
+
+    async def refuse(**_k: Any) -> Dict[str, Any]:
+        raise accounting.JournalError("Failed to create journal: function not found")
+
+    monkeypatch.setattr(ledger, "_create_journal", refuse)
+
+    with pytest.raises(HTTPException) as failed:
+        patch(tid, account_code="1034")
+
+    assert failed.value.status_code == 502
+    assert "left as they were" in failed.value.detail
+    assert live_journal(ledger, tid)["id"] == before["id"]
+    assert before["status"] == "posted"
+    assert lines(before) == before_lines
+    assert "ledger_account" not in ledger.txns[str(tid)]["metadata"]
+
+
+def test_a_posted_journal_is_replaced_in_place(ledger):
+    tid = journaled(ledger)
+    old_id = live_journal(ledger, tid)["id"]
+    patch(tid, account_code="1034")
+    journal = live_journal(ledger, tid)
+    assert journal["id"] == old_id and journal["status"] == "posted"
+    assert lines(journal)["1034"] == (20, 0)
+    assert len(ledger.db.tables["journals"]) == 1
+
+
+def test_an_invoice_split_is_voided_once_the_new_journal_is_written(ledger):
+    tid = journaled(ledger)
+    expense = live_journal(ledger, tid)
+    expense["status"] = "reversed"  # as apply_invoice_split leaves it
+    split = {
+        "id": str(uuid4()),
+        "entity_id": str(ENTITY),
+        "source_type": "financial_transaction",
+        "source_id": str(tid),
+        "journal_type": "invoice_split",
+        "status": "posted",
+        "line_items": [],
+    }
+    ledger.db.tables["journals"].append(split)
+
+    result = patch(tid, account_code="7090")
+
+    assert result["journal_action"] == "reversed_and_recreated"
+    assert split["status"] == "reversed"
+    journal = live_journal(ledger, tid)
+    assert journal["journal_type"] == "expense"
+    assert lines(journal)["7090"] == (20, 0)
