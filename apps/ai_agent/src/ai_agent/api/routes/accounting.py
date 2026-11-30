@@ -1362,7 +1362,9 @@ async def update_transaction(
       old one if it is a different journal. If the write fails nothing in the
       ledger changes, the account is put back and the response is a 502.
       journal_action is "reversed_and_recreated" for a posted journal and
-      "recreated" for a draft.
+      "recreated" for a draft. With no live journal (never journaled, or voided),
+      a new account journals the transaction there (journal_action "created").
+    - re_journal_needed only when a transaction that was excluded is un-excluded.
     - If excluded_reason is set (non-empty): reverse existing journal if present.
     - If excluded_reason is cleared (''/null): offer to recreate journal
       (returns re_journal_needed=true in response for the UI to handle).
@@ -1388,6 +1390,8 @@ async def update_transaction(
         if not txn_rows:
             raise HTTPException(status_code=404, detail="Transaction not found")
         txn = txn_rows[0]
+        # Read before the update below changes the row.
+        was_excluded = bool(txn.get("excluded_reason"))
 
         # Build update payload
         updates: Dict[str, Any] = {
@@ -1470,8 +1474,15 @@ async def update_transaction(
         being_excluded = (
             request.excluded_reason is not None and request.excluded_reason != ""
         )
+        # The drawer sends excluded_reason "" with every save, so it only un-excludes
+        # a transaction that was excluded.
         being_unexcluded = (
-            request.excluded_reason is not None and request.excluded_reason == ""
+            request.excluded_reason is not None
+            and request.excluded_reason == ""
+            and was_excluded
+        )
+        excluded_after = (
+            being_excluded if request.excluded_reason is not None else was_excluded
         )
 
         def _restore_meta():
@@ -1547,6 +1558,35 @@ async def update_transaction(
                 "recreated" if old_status == "draft" else "reversed_and_recreated"
             )
 
+        elif (
+            request.re_journal
+            and not existing_journal
+            and account_code_changed
+            and not excluded_after
+        ):
+            # No live journal (never journaled, or its journal was voided): choosing an
+            # account journals it there. force=True because a voided journal for it is
+            # still found by the idempotency check; the upsert brings that row back.
+            try:
+                new_journal = await journal_service.create_expense_journal(
+                    UUID(entity_id), UUID(transaction_id), force=True
+                )
+            except (JournalError, Exception) as je:
+                logger.error(
+                    "Could not journal transaction %s to account %s: %s",
+                    transaction_id,
+                    account_code,
+                    je,
+                )
+                await asyncio.to_thread(_restore_meta)
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"Could not post a journal to {account_code}, so the account "
+                        f"was left as it was: {je}"
+                    ),
+                )
+            journal_action = "created"
         elif being_unexcluded and not existing_journal:
             re_journal_needed = True
 

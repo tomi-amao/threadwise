@@ -379,6 +379,7 @@ export function TransactionDrawer({
           reversed_and_recreated: 'Transaction updated — journal reversed and recreated.',
           reversed_only: 'Transaction updated — journal reversed (recreate failed, check logs).',
           recreated: 'Transaction updated — draft journal moved to the new account.',
+          created: 'Transaction updated — journal posted to the chosen account.',
           none: 'Transaction updated.',
         };
         toast.success(messages[result.journal_action] ?? 'Transaction updated.');

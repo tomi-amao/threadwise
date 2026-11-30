@@ -144,8 +144,12 @@ export interface UpdateTransactionPayload {
 
 export interface UpdateTransactionResponse {
   transaction: FinancialTransaction;
-  /** 'recreated': a draft journal rewritten in place on the new account (nothing to reverse). */
-  journal_action: 'none' | 'reversed' | 'reversed_and_recreated' | 'reversed_only' | 'recreated';
+  /**
+   * 'recreated': a draft journal rewritten in place on the new account (nothing to reverse).
+   * 'created': there was no live journal, so choosing an account journaled it there.
+   */
+  journal_action:
+    'none' | 'reversed' | 'reversed_and_recreated' | 'reversed_only' | 'recreated' | 'created';
   new_journal: TransactionJournal | null;
   re_journal_needed: boolean;
 }

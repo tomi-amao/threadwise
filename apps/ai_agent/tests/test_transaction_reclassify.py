@@ -196,3 +196,59 @@ def test_an_invoice_split_is_voided_once_the_new_journal_is_written(ledger):
     journal = live_journal(ledger, tid)
     assert journal["journal_type"] == "expense"
     assert lines(journal)["7090"] == (20, 0)
+
+
+def stranded(ledger: Ledger) -> UUID:
+    """A transaction whose journal was voided, leaving none live (as an earlier failure did)."""
+    tid = journaled(ledger)
+    live_journal(ledger, tid)["status"] = "reversed"
+    return tid
+
+
+def test_choosing_an_account_with_no_live_journal_journals_it_there(ledger):
+    tid = stranded(ledger)
+    # What the drawer sends: an account, and "" for a transaction that is not excluded.
+    result = patch(tid, account_code="1035", excluded_reason="", re_journal=True)
+
+    assert result["journal_action"] == "created"
+    assert result["re_journal_needed"] is False
+    journal = live_journal(ledger, tid)
+    assert journal["status"] == "posted"
+    assert lines(journal) == {"1035": (20, 0), accts.REVOLUT_GBP: (0, 20)}
+    assert len(ledger.db.tables["journals"]) == 1  # the voided row, brought back
+
+
+def test_a_failed_first_journal_puts_the_account_back(ledger, monkeypatch):
+    tid = stranded(ledger)
+
+    async def refuse(**_k: Any) -> Dict[str, Any]:
+        raise accounting.JournalError("Failed to create journal")
+
+    monkeypatch.setattr(ledger, "_create_journal", refuse)
+    with pytest.raises(HTTPException) as failed:
+        patch(tid, account_code="1035", excluded_reason="")
+    assert failed.value.status_code == 502
+    assert "ledger_account" not in ledger.txns[str(tid)]["metadata"]
+
+
+def test_saving_a_transaction_that_was_never_excluded_does_not_say_it_was(ledger):
+    tid = stranded(ledger)
+    result = patch(tid, description="Hat brim clip", excluded_reason="")
+    assert result["journal_action"] == "none"
+    assert result["re_journal_needed"] is False
+
+
+def test_un_excluding_an_excluded_transaction_offers_a_new_journal(ledger):
+    tid = stranded(ledger)
+    ledger.txns[str(tid)]["excluded_reason"] = "Duplicate"
+    result = patch(tid, excluded_reason="")
+    assert result["re_journal_needed"] is True
+    assert ledger.txns[str(tid)]["excluded_reason"] is None
+
+
+def test_choosing_an_account_for_an_excluded_transaction_posts_nothing(ledger):
+    tid = stranded(ledger)
+    ledger.txns[str(tid)]["excluded_reason"] = "Duplicate"
+    result = patch(tid, account_code="1035")
+    assert result["journal_action"] == "none"
+    assert all(j["status"] == "reversed" for j in ledger.db.tables["journals"])
