@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from ...integrations.inngest import get_client
 from ...integrations.revolut.merchant import PROVIDER as MERCHANT_PROVIDER
 from ...normalization.inngest_functions import trigger_source_normalization
+from ...services.account_mapping import LEDGER_ACCOUNT_KEY
 from ...services.external_sync_service import sync_service
 from ...services.revolut_invoice_sync import merchant_source_for
 from ...services.source_access import (
@@ -1048,6 +1049,9 @@ async def update_transaction_category(
             updated_meta = {
                 **existing_meta,
                 "account_code": coa["account_number"],
+                # The journal reads a person's choice from here (account_code is the
+                # normaliser's legacy code field): see account_mapping.LEDGER_ACCOUNT_KEY.
+                LEDGER_ACCOUNT_KEY: coa["account_number"],
                 "expense_category": coa.get("name"),
             }
 

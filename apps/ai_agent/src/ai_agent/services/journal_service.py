@@ -1882,9 +1882,12 @@ class JournalService:
             debit_code = acct_code
             debit_id = await self._get_account_id(entity_id, acct_code)
 
-            # Mark as draft when the account fell back to the miscellaneous catch-all
+            # Mark as draft when the account fell back to the miscellaneous catch-all,
+            # unless a person chose that account: then there is nothing left to review.
             journal_status = "posted"
-            if acct_code == accts.UNCATEGORISED_FALLBACK:
+            if acct_code == accts.UNCATEGORISED_FALLBACK and not meta.get(
+                accts.LEDGER_ACCOUNT_KEY
+            ):
                 journal_status = "draft"
                 logger.warning(
                     "Could not categorise transaction %s (%s / %s). "

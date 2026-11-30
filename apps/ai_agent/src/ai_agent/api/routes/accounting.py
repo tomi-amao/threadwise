@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ...normalization.utils import extract_rows
+from ...services import account_mapping as accts
 from ...services import invoice_matching, invoice_split
 from ...services.invoice_rules import VALID_STATUSES, InvoiceRuleError
 from ...services.invoice_service import DuplicateInvoiceError, invoice_service
@@ -1352,8 +1353,13 @@ async def update_transaction(
     Editable fields: description, counterparty_name, metadata.account_code,
     metadata.expense_category, excluded_reason.
 
+    account_code is a real chart of accounts number. It is checked (400 if it cannot be
+    posted to) and stored as metadata.ledger_account, which the journal uses before any
+    guess; metadata.account_code is kept in step for display.
+
     Re-journaling logic (when re_journal=true):
-    - If account_code changes: reverse existing expense journal, recreate.
+    - If account_code changes: reverse existing expense journal, recreate. A draft
+      journal is rewritten in place instead (journal_action "recreated").
     - If excluded_reason is set (non-empty): reverse existing journal if present.
     - If excluded_reason is cleared (''/null): offer to recreate journal
       (returns re_journal_needed=true in response for the UI to handle).
@@ -1398,10 +1404,26 @@ async def update_transaction(
         old_meta = txn.get("metadata") or {}
         new_meta = dict(old_meta)
         meta_changed = False
-        old_account_code = old_meta.get("account_code")
+        account_code = (request.account_code or "").strip() or None
+        # Compared with the account a person last chose, not metadata.account_code:
+        # that holds the normaliser's legacy code ("6100" for Marketing, 6010), so a
+        # real account number in it would be translated, or ignored, when journaling.
+        account_code_changed = account_code is not None and account_code != (
+            old_meta.get(accts.LEDGER_ACCOUNT_KEY)
+        )
 
-        if request.account_code is not None:
-            new_meta["account_code"] = request.account_code
+        if account_code is not None and account_code_changed:
+            # Refuse an account the journal could not post to before anything changes.
+            try:
+                account_id = await accts.get_account_id(account_code)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            if account_id is None:
+                raise HTTPException(
+                    status_code=400, detail=f"There is no account {account_code}."
+                )
+            new_meta["account_code"] = account_code
+            new_meta[accts.LEDGER_ACCOUNT_KEY] = account_code
             meta_changed = True
         if request.expense_category is not None:
             new_meta["expense_category"] = request.expense_category
@@ -1448,12 +1470,24 @@ async def update_transaction(
         being_unexcluded = (
             request.excluded_reason is not None and request.excluded_reason == ""
         )
-        account_code_changed = (
-            request.account_code is not None
-            and request.account_code != old_account_code
-        )
 
-        if request.re_journal and existing_journal:
+        if (
+            request.re_journal
+            and existing_journal
+            and account_code_changed
+            and not being_excluded
+            and existing_journal.get("status") == "draft"
+        ):
+            # A draft was never counted in any balance, so there is nothing to reverse
+            # (reverse_journal refuses one): rewrite it in place under the new account.
+            try:
+                new_journal = await journal_service.create_expense_journal(
+                    UUID(entity_id), UUID(transaction_id), force=True
+                )
+                journal_action = "recreated"
+            except (JournalError, Exception) as je:
+                logger.warning("Could not rewrite draft journal: %s", je)
+        elif request.re_journal and existing_journal:
             if being_excluded:
                 # Reverse the journal since transaction is now excluded
                 try:

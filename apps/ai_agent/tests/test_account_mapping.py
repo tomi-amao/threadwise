@@ -36,7 +36,23 @@ def test_cash_account(source, currency, account):
 # ── Precedence ──────────────────────────────────────────────────────────────────
 
 
-def test_the_category_wins_over_everything_else():
+def test_an_account_a_person_chose_wins_over_everything():
+    # A real account number, used as it is: "6100" here is not the legacy code for 6010.
+    assert (
+        resolve_expense_account(
+            metadata={
+                "ledger_account": "6100",
+                "expense_category": "legal",
+                "account_code": "6100",
+            },
+            description="Shopify",
+            transaction_type="fee",
+        )
+        == "6100"
+    )
+
+
+def test_the_category_wins_over_everything_but_a_choice():
     assert (
         resolve_expense_account(
             metadata={

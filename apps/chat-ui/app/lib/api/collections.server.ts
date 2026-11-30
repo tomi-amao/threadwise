@@ -131,6 +131,10 @@ export interface CollectionDetail {
 
 const num = (v: unknown): number => (v == null ? 0 : Number(v));
 
+/** A transaction's account from its metadata: the one a person chose, else the synced code. */
+const metaAccount = (meta: Record<string, unknown> | null | undefined): string =>
+  String(meta?.ledger_account ?? meta?.account_code ?? '').trim();
+
 const COLLECTION_COLUMNS =
   'id, name, slug, status, collection_type, starts_at, ends_at, launch_date, ' +
   'planned_budget_amount, budget_currency, external_ref';
@@ -704,13 +708,7 @@ export async function inferCostTypes(
         .in('journal_id', journalIds)
     : { data: [] as { journal_id: string; account_id: string; debit: number | string }[] };
 
-  const metaCodes = [
-    ...new Set(
-      transactions
-        .map(t => (t.metadata?.account_code ? String(t.metadata.account_code).trim() : ''))
-        .filter(Boolean)
-    ),
-  ];
+  const metaCodes = [...new Set(transactions.map(t => metaAccount(t.metadata)).filter(Boolean))];
   const accountIds = [...new Set((lineRows ?? []).map(l => l.account_id as string))];
   const [byId, byCode] = await Promise.all([
     accountIds.length
@@ -733,7 +731,7 @@ export async function inferCostTypes(
 
   for (const t of transactions) {
     const category = t.metadata?.expense_category ? String(t.metadata.expense_category).trim() : '';
-    const code = t.metadata?.account_code ? String(t.metadata.account_code).trim() : '';
+    const code = metaAccount(t.metadata);
 
     let account: AccountRow | null = null;
     const journalId = journalFor.get(t.id);

@@ -49,6 +49,10 @@ class _Query:
         self.filters.append(("eq", col, value))
         return self
 
+    def neq(self, col, value):
+        self.filters.append(("neq", col, value))
+        return self
+
     def is_(self, col, value):
         self.filters.append(("is", col, value))
         return self
@@ -74,6 +78,8 @@ class _Query:
     def _match(self, row: Dict[str, Any]) -> bool:
         for kind, col, value in self.filters:
             if kind == "eq" and str(row.get(col)) != str(value):
+                return False
+            if kind == "neq" and str(row.get(col)) == str(value):
                 return False
             if kind == "is" and value == "null" and row.get(col) is not None:
                 return False
@@ -627,6 +633,27 @@ class TestExpense:
         assert forced["id"] == first["id"]
         assert lines(forced)[accts.TECHNOLOGY_SAAS] == (12, 0)
         assert forced["status"] == "posted"
+
+    def test_an_account_a_person_chose_beats_the_category(self, ledger):
+        tid = ledger.txn(
+            direction="out",
+            transaction_type="payment",
+            amount=30,
+            description="Shopify",
+            metadata={"expense_category": "software", "ledger_account": "7090"},
+        )
+        journal = run(ledger.create_expense_journal(ENTITY, tid))
+        assert lines(journal) == {"7090": (30, 0), accts.REVOLUT_GBP: (0, 30)}
+
+    def test_choosing_8090_posts_it_rather_than_asking_for_review(self, ledger):
+        tid = ledger.txn(
+            direction="out",
+            transaction_type="payment",
+            amount=5,
+            metadata={"ledger_account": accts.MISCELLANEOUS_EXPENSE},
+        )
+        journal = run(ledger.create_expense_journal(ENTITY, tid))
+        assert journal["status"] == "posted"
 
 
 # ── Sales receipt and refund received ───────────────────────────────────────────

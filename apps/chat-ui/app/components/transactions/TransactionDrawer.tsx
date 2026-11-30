@@ -70,6 +70,15 @@ function accountLabel(side: MoveSide): string {
     : `Revolut ${side.currency} account ··${side.account_id.slice(-4)}`;
 }
 
+/**
+ * The ledger account a person chose (metadata.ledger_account), or ''. Not
+ * metadata.account_code: the normaliser fills that with legacy codes ("6100" means 6010).
+ */
+function chosenAccount(txn: FinancialTransaction): string {
+  const chosen = txn.metadata?.ledger_account;
+  return typeof chosen === 'string' ? chosen : '';
+}
+
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-6 py-3">
@@ -177,7 +186,7 @@ function EditForm({
 }) {
   const [description, setDescription] = useState(txn.description ?? '');
   const [counterparty, setCounterparty] = useState(txn.counterparty_name ?? '');
-  const [accountCode, setAccountCode] = useState((txn.metadata?.account_code as string) ?? '');
+  const [accountCode, setAccountCode] = useState(chosenAccount(txn));
   const [expenseCategory, setExpenseCategory] = useState(
     (txn.metadata?.expense_category as string) ?? ''
   );
@@ -189,7 +198,7 @@ function EditForm({
   useEffect(() => {
     setDescription(txn.description ?? '');
     setCounterparty(txn.counterparty_name ?? '');
-    setAccountCode((txn.metadata?.account_code as string) ?? '');
+    setAccountCode(chosenAccount(txn));
     setExpenseCategory((txn.metadata?.expense_category as string) ?? '');
     setIsExcluded(!!txn.excluded_reason);
     setExcludeReason(txn.excluded_reason ?? '');
@@ -207,7 +216,8 @@ function EditForm({
       counterparty_name: counterparty,
       re_journal: true,
     };
-    if (accountCode) payload.account_code = accountCode;
+    // Only a change: the API reverses and recreates the journal when it gets one.
+    if (accountCode && accountCode !== chosenAccount(txn)) payload.account_code = accountCode;
     if (expenseCategory) payload.expense_category = expenseCategory;
     // '' means "un-exclude" to the API. An internal move stays out of the ledger.
     if (!internal) payload.excluded_reason = isExcluded ? excludeReason || 'Manually excluded' : '';
@@ -235,9 +245,9 @@ function EditForm({
           placeholder="Select account…"
           className="h-10 w-full rounded-xl border-input bg-card px-3.5 text-[15px]"
         />
-        {accountCode && (
+        {accountCode && accountCode !== chosenAccount(txn) && (
           <p className="text-[13px] text-muted-foreground">
-            Changing this reverses and recreates the journal entry.
+            Saving reverses and recreates the journal entry on this account.
           </p>
         )}
       </div>
@@ -355,7 +365,8 @@ export function TransactionDrawer({
           setJournal(result.new_journal);
         } else if (
           result.journal_action === 'reversed' ||
-          result.journal_action === 'reversed_and_recreated'
+          result.journal_action === 'reversed_and_recreated' ||
+          result.journal_action === 'recreated'
         ) {
           // The journal changed state: refetch so the table shows what is now true.
           const fresh = await getTransaction(transactionId);
@@ -367,6 +378,7 @@ export function TransactionDrawer({
           reversed: 'Transaction updated — journal reversed.',
           reversed_and_recreated: 'Transaction updated — journal reversed and recreated.',
           reversed_only: 'Transaction updated — journal reversed (recreate failed, check logs).',
+          recreated: 'Transaction updated — draft journal moved to the new account.',
           none: 'Transaction updated.',
         };
         toast.success(messages[result.journal_action] ?? 'Transaction updated.');
@@ -479,9 +491,11 @@ export function TransactionDrawer({
                 </span>
               </Detail>
             )}
-            {!!txn.metadata?.account_code && (
+            {!!(txn.metadata?.ledger_account ?? txn.metadata?.account_code) && (
               <Detail label="Ledger account">
-                <span className="font-mono">{String(txn.metadata.account_code)}</span>
+                <span className="font-mono">
+                  {String(txn.metadata?.ledger_account ?? txn.metadata?.account_code)}
+                </span>
               </Detail>
             )}
             {moved.length > 0 && (
