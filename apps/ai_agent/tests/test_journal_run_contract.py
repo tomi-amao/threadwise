@@ -184,7 +184,11 @@ def test_journals_written_inside_a_run_are_linked_to_it_and_others_are_not():
         source_type=None,
         source_id=None,
         status="posted",
-        line_items=[{"account_id": "a", "debit": 1}],
+        # Balanced: _create_journal refuses a journal whose debits and credits differ.
+        line_items=[
+            {"account_id": "a", "debit": 1, "credit": 0},
+            {"account_id": "b", "debit": 0, "credit": 1},
+        ],
     )
 
     async def both():
