@@ -165,17 +165,33 @@ test.describe('costs', () => {
   }) => {
     const gbp = (n: number) =>
       new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(n);
+    // The same transaction in both collections, found by its date line (one per month).
+    let when = '';
     const link = async (collectionId: string) => {
       await page.goto(at(collectionId, '?tab=costs'));
       await page.getByRole('button', { name: 'Add cost' }).first().click();
       const d = drawer(page);
       await d.getByRole('searchbox', { name: 'Search transactions' }).fill('Monthly plan');
-      await d.getByRole('radio').first().check();
+      const rows = d.getByRole('list', { name: 'Transactions' }).locator('li');
+      await expect(rows.first()).toBeVisible();
+      // The first time, one no collection counts yet (the seed links some to Autumn Layers).
+      const row = when
+        ? rows.filter({ hasText: when }).first()
+        : rows.filter({ hasNotText: /left|counted in other collections/ }).first();
+      when ||= await row.locator('.font-mono').innerText();
+      await row.getByRole('radio').check();
       return d;
     };
 
-    // Five pounds of it for the Winter Capsule.
+    // A transaction another collection counts in full (one of the seed's) cannot be picked.
     let d = await link(C.winter.id);
+    const taken = d
+      .getByRole('list', { name: 'Transactions' })
+      .locator('li')
+      .filter({ hasText: 'All counted in other collections' });
+    await expect(taken.first().getByRole('radio')).toBeDisabled();
+
+    // Five pounds of it for the Winter Capsule.
     await d.getByRole('button', { name: 'Part of it' }).click();
     await d.getByLabel(/Amount for this collection/).fill('5');
     await expect(d).toContainText(/£5\.00 of £[\d,.]+ counts here/);

@@ -413,43 +413,49 @@ function AddForm({ collectionId, onDone }: { collectionId: string; onDone: () =>
           </p>
         ) : (
           <ul className="divide-y rounded-xl border" aria-label="Transactions">
-            {candidates.map(c => (
-              <li key={c.id}>
-                <label
-                  className={cn(
-                    'flex cursor-pointer items-center gap-3 px-3.5 py-2.5 hover:bg-accent',
-                    picked?.id === c.id && 'bg-accent'
-                  )}
-                >
-                  <input
-                    type="radio"
-                    name="transaction"
-                    checked={picked?.id === c.id}
-                    onChange={() => pick(c)}
-                    className="size-4 accent-[var(--primary)]"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px]">
-                      {c.counterparty || c.description || 'Transaction'}
-                    </span>
-                    <span className="block truncate font-mono text-xs text-text-2">
-                      {shortDate(c.occurredAt)}
-                      {c.accountName ? ` · ${c.accountNumber ?? ''} ${c.accountName}` : ''}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-right tabular-nums text-[15px]">
-                    {money(c.amount, c.currency, 2)}
-                    {c.countedElsewhere > PENNY && (
-                      <span className="block text-xs text-text-2">
-                        {c.countedElsewhere + PENNY >= c.amount
-                          ? 'All counted elsewhere'
-                          : `${money(Math.max(c.amount - c.countedElsewhere, 0), c.currency, 2)} left`}
-                      </span>
+            {candidates.map(c => {
+              // Other collections already count all of it: nothing is left to link here.
+              const full = c.countedElsewhere + PENNY >= c.amount;
+              return (
+                <li key={c.id}>
+                  <label
+                    className={cn(
+                      'flex items-center gap-3 px-3.5 py-2.5',
+                      full ? 'cursor-not-allowed text-text-2' : 'cursor-pointer hover:bg-accent',
+                      picked?.id === c.id && 'bg-accent'
                     )}
-                  </span>
-                </label>
-              </li>
-            ))}
+                  >
+                    <input
+                      type="radio"
+                      name="transaction"
+                      checked={picked?.id === c.id}
+                      disabled={full}
+                      onChange={() => pick(c)}
+                      className="size-4 accent-[var(--primary)]"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px]">
+                        {c.counterparty || c.description || 'Transaction'}
+                      </span>
+                      <span className="block truncate font-mono text-xs text-text-2">
+                        {shortDate(c.occurredAt)}
+                        {c.accountName ? ` · ${c.accountNumber ?? ''} ${c.accountName}` : ''}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-right tabular-nums text-[15px]">
+                      {money(c.amount, c.currency, 2)}
+                      {c.countedElsewhere > PENNY && (
+                        <span className="block text-xs text-text-2">
+                          {full
+                            ? 'All counted in other collections'
+                            : `${money(Math.max(c.amount - c.countedElsewhere, 0), c.currency, 2)} left`}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
