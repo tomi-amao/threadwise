@@ -676,6 +676,22 @@ export async function readPlanLineByName(name: string) {
   return rows[0];
 }
 
+/** A collection's linked costs as the pages count them (the collection_cost_amounts view). */
+export async function readCollectionCosts(collectionId: string) {
+  return rest<
+    {
+      financial_transaction_id: string;
+      allocated_amount: number | null;
+      amount: number;
+      transaction_amount: number;
+    }[]
+  >(
+    'GET',
+    'collection_cost_amounts',
+    `select=financial_transaction_id,allocated_amount,amount,transaction_amount&collection_id=eq.${collectionId}`
+  );
+}
+
 export async function countRows(table: string, query: string): Promise<number> {
   return (await rest<unknown[]>('GET', table, `select=id&${query}`)).length;
 }

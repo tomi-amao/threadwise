@@ -66,6 +66,7 @@ ALLOWED_RELATIONS = frozenset(
         "accounting_health_checks",
         "accounting_period_results",
         "clearing_account_breakdown",
+        "collection_cost_amounts",
         "inventory_gl_reconciliation",
         "inventory_negative_stock",
         "inventory_on_hand",

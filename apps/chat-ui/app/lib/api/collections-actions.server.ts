@@ -19,7 +19,7 @@ import {
   sizesTotal,
   type PlanSizeQuantity,
 } from '~/lib/collection-plans';
-import { COLLECTION_STATUSES, inferCostTypes } from './collections.server';
+import { COLLECTION_STATUSES, countedInCollections, inferCostTypes } from './collections.server';
 import { fetchFxRate } from './collection-plans.server';
 
 export type CollectionActionResult =
@@ -235,6 +235,48 @@ export async function removeProduct(
 
 // ─── Linked costs ─────────────────────────────────────────────────────
 
+const pounds = (value: number) => value.toFixed(2);
+
+/**
+ * The part of a transaction that counts against a collection, from the form: null for all of it
+ * (an empty field), else a positive amount no larger than the transaction. Then the rule the
+ * database enforces (collection_cost_within_transaction), checked first for a clear message: the
+ * collections a transaction is linked to cannot count more than all of it, though a change that
+ * lowers what they count is always allowed.
+ */
+function readAllocation(
+  form: FormData,
+  total: number,
+  countedElsewhere: number,
+  before: number
+): { allocated: number | null } | CollectionActionResult {
+  const raw = text(form, 'allocatedAmount').replace(/[£$€,\s]/g, '');
+  let allocated: number | null = null;
+  if (raw) {
+    if (!isNumber(raw) || Number(raw) <= 0)
+      return fail('The amount for this collection must be a number above zero.');
+    allocated = Math.round(Number(raw) * 100) / 100;
+    if (allocated > total + 0.005)
+      return fail(
+        `The amount for this collection is more than the transaction (${pounds(total)}).`
+      );
+  }
+  const mine = allocated ?? total;
+  if (countedElsewhere + mine > total + 0.005 && mine > before + 0.005) {
+    const left = Math.max(total - countedElsewhere, 0);
+    return fail(
+      left > 0
+        ? `Only ${pounds(left)} of this transaction is left to count here: ${pounds(countedElsewhere)} of its ${pounds(total)} is already counted in other collections.`
+        : `All ${pounds(total)} of this transaction is already counted in other collections. Lower it there first.`
+    );
+  }
+  return { allocated };
+}
+
+const isAllocation = (
+  v: { allocated: number | null } | CollectionActionResult
+): v is { allocated: number | null } => 'allocated' in v;
+
 export async function addCost(
   supabase: SupabaseClient,
   entityId: string,
@@ -247,7 +289,7 @@ export async function addCost(
   // The transaction must be one this business can see.
   const { data: txn, error: txnError } = await supabase
     .from('financial_transactions')
-    .select('id, metadata')
+    .select('id, metadata, amount, base_amount')
     .eq('id', transactionId)
     .maybeSingle();
   if (txnError) return fail(txnError.message);
@@ -261,6 +303,11 @@ export async function addCost(
     .maybeSingle();
   if (existing) return ok('Already linked');
 
+  const total = Math.abs(Number(txn.base_amount ?? txn.amount ?? 0));
+  const counted = await countedInCollections(supabase, [transactionId]);
+  const allocation = readAllocation(form, total, counted.get(transactionId)?.amount ?? 0, 0);
+  if (!isAllocation(allocation)) return allocation;
+
   const inferred = await inferCostTypes(supabase, [
     { id: txn.id as string, metadata: (txn.metadata as Record<string, unknown> | null) ?? null },
   ]);
@@ -272,6 +319,7 @@ export async function addCost(
     financial_transaction_id: transactionId,
     cost_type: costType,
     notes: text(form, 'notes') || null,
+    allocated_amount: allocation.allocated,
   });
   if (error) return fail(error.message);
   return ok('Cost linked');
@@ -284,14 +332,35 @@ export async function updateCost(
 ): Promise<CollectionActionResult> {
   const costType = text(form, 'costType');
   if (!costType) return fail('Choose a category.');
+  const costId = text(form, 'costId');
+
+  const { data: current, error: readError } = await supabase
+    .from('collection_cost_amounts')
+    .select('financial_transaction_id, transaction_amount, amount')
+    .eq('id', costId)
+    .eq('collection_id', collectionId)
+    .maybeSingle();
+  if (readError) return fail(readError.message);
+  if (!current) return fail('That cost is not on this collection.');
+  const transactionId = current.financial_transaction_id as string;
+  const counted = await countedInCollections(supabase, [transactionId], costId);
+  const allocation = readAllocation(
+    form,
+    Number(current.transaction_amount ?? 0),
+    counted.get(transactionId)?.amount ?? 0,
+    Number(current.amount ?? 0)
+  );
+  if (!isAllocation(allocation)) return allocation;
+
   const { data, error } = await supabase
     .from('collection_costs')
     .update({
       cost_type: costType.slice(0, 80),
       notes: text(form, 'notes') || null,
+      allocated_amount: allocation.allocated,
       updated_at: new Date().toISOString(),
     })
-    .eq('id', text(form, 'costId'))
+    .eq('id', costId)
     .eq('collection_id', collectionId)
     .select('id');
   if (error) return fail(error.message);

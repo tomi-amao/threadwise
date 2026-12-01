@@ -1,7 +1,9 @@
 /**
  * CostsTab: the spend linked to this collection. Each row is a real bank transaction, so the
  * amount can never drift from the books; linking one files it under a category taken from the
- * expense account it was journalled to.
+ * expense account it was journalled to. When a payment also covered other things, only part of it
+ * counts here (its allocation). A transaction's parts across every collection never add up to
+ * more than the transaction: the database refuses it (collection_cost_within_transaction).
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -18,10 +20,157 @@ import { Input } from '~/components/ui/input';
 import { Panel } from '~/components/ui/panel';
 import type { CostCandidate, CostRow } from '~/lib/api/collections.server';
 import { cn } from '~/lib/utils';
+import { Segmented } from '~/components/ui/segmented';
 import { money, prettyType, shortDate } from './model';
 import { ConfirmRemove, useCollectionAction } from './use-collection-action';
 
 const payee = (c: CostRow) => c.vendor || c.description || 'Transaction';
+
+const PENNY = 0.005;
+const toPence = (value: number) => Math.round(value * 100) / 100;
+/** An amount for the input: no trailing zeros beyond pence. */
+const asInput = (value: number) => String(toPence(value));
+const collections = (n: number) => `${n} other collection${n === 1 ? '' : 's'}`;
+
+/** Counted more than once: this link and the others together exceed the transaction. */
+const overCounted = (c: CostRow) => c.amount + c.countedElsewhere > c.transactionAmount + PENNY;
+
+// ─── How much of a transaction counts here ────────────────────────────
+
+type Share = 'all' | 'part';
+
+interface Allocation {
+  share: Share;
+  amount: string;
+}
+
+/** The form value: '' when the whole transaction counts, else the amount typed. */
+const allocationValue = (a: Allocation) => (a.share === 'all' ? '' : a.amount.trim());
+
+/** What the allocation counts, or null while the amount typed is not a usable one. */
+function allocationAmount(a: Allocation, total: number): number | null {
+  if (a.share === 'all') return total;
+  const n = Number(a.amount.replace(/[£$€,\s]/g, ''));
+  return a.amount.trim() && Number.isFinite(n) && n > 0 && n <= total + PENNY ? toPence(n) : null;
+}
+
+/**
+ * All of a transaction, or part of it, with a bar of where the whole transaction goes: this
+ * collection, the other collections it is linked to, and what is not counted anywhere.
+ */
+function AllocationField({
+  value,
+  onChange,
+  total,
+  currency,
+  countedElsewhere,
+  otherCollections,
+}: {
+  value: Allocation;
+  onChange: (value: Allocation) => void;
+  total: number;
+  currency: string;
+  countedElsewhere: number;
+  otherCollections: number;
+}) {
+  const left = Math.max(total - countedElsewhere, 0);
+  const mine = allocationAmount(value, total);
+  const typed = Number(value.amount.replace(/[£$€,\s]/g, ''));
+  const tooMuch = value.share === 'part' && Number.isFinite(typed) && typed > total + PENNY;
+  const over = mine != null && mine + countedElsewhere > total + PENNY;
+  const width = (n: number) => `${total > 0 ? Math.max(0, Math.min(1, n / total)) * 100 : 0}%`;
+  const quick = [0.25, 0.5, 0.75].map(f => ({ label: `${f * 100}%`, amount: total * f }));
+  if (countedElsewhere > PENNY && left > PENNY) quick.push({ label: 'What is left', amount: left });
+
+  const summary =
+    mine == null
+      ? 'Enter the part of the transaction that was for this collection.'
+      : `${money(mine, currency, 2)} of ${money(total, currency, 2)} counts here` +
+        (total > 0 ? ` (${Math.round((mine / total) * 100)}%).` : '.');
+
+  return (
+    <fieldset className="grid gap-3">
+      <legend className="eyebrow mb-1.5">Amount for this collection</legend>
+      <Segmented<Share>
+        label="How much of the transaction counts here"
+        value={value.share}
+        onChange={share =>
+          onChange({
+            share,
+            amount: share === 'part' && !value.amount ? asInput(left || total) : value.amount,
+          })
+        }
+        options={[
+          { value: 'all', label: 'All of it' },
+          { value: 'part', label: 'Part of it' },
+        ]}
+      />
+      {value.share === 'part' && (
+        <div className="grid gap-2">
+          <Input
+            inputMode="decimal"
+            aria-label={`Amount for this collection, in ${currency}`}
+            aria-invalid={tooMuch || mine == null}
+            value={value.amount}
+            onChange={e => onChange({ ...value, amount: e.target.value })}
+          />
+          <div className="flex flex-wrap gap-1.5">
+            {quick.map(q => (
+              <button
+                key={q.label}
+                type="button"
+                onClick={() => onChange({ share: 'part', amount: asInput(q.amount) })}
+                className="rounded-full border px-3 py-1 text-[13px] text-text-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div
+        role="img"
+        aria-label={
+          `${mine != null ? money(mine, currency, 2) : 'Nothing yet'} here` +
+          (countedElsewhere > 0
+            ? `, ${money(countedElsewhere, currency, 2)} in ${collections(otherCollections)}`
+            : '') +
+          `, of ${money(total, currency, 2)}`
+        }
+        className="flex h-2 overflow-hidden rounded-full bg-border"
+      >
+        <span
+          className={cn('h-full', over ? 'bg-destructive' : 'bg-ramp-4')}
+          style={{ width: width(mine ?? 0) }}
+        />
+        <span className="h-full bg-ramp-2" style={{ width: width(countedElsewhere) }} />
+      </div>
+
+      <div className="grid gap-1 text-[13px] text-text-2" aria-live="polite">
+        <p>{summary}</p>
+        {countedElsewhere > PENNY && (
+          <p>
+            {money(countedElsewhere, currency, 2)} of it counts in {collections(otherCollections)}
+            {left > PENNY ? `; ${money(left, currency, 2)} is not counted anywhere yet.` : '.'}
+          </p>
+        )}
+        {tooMuch && (
+          <p className="text-destructive">
+            That is more than the whole transaction ({money(total, currency, 2)}).
+          </p>
+        )}
+        {!tooMuch && over && (
+          <p className="text-destructive">
+            With the other collections that is{' '}
+            {money(mine! + countedElsewhere - total, currency, 2)} more than the transaction. Only{' '}
+            {money(left, currency, 2)} is left to count here.
+          </p>
+        )}
+      </div>
+    </fieldset>
+  );
+}
 
 export function CostsTab({
   costs,
@@ -108,6 +257,22 @@ export function CostsTab({
                 </td>
                 <td className="whitespace-nowrap text-right tabular-nums">
                   {money(c.amount, c.currency, 2)}
+                  {c.allocatedAmount != null && (
+                    <span className="block text-[13px] text-text-2">
+                      of {money(c.transactionAmount, c.currency, 2)}
+                    </span>
+                  )}
+                  {overCounted(c) ? (
+                    <span className="block text-[13px] text-destructive">
+                      Also counted in {collections(c.otherCollections)}
+                    </span>
+                  ) : (
+                    c.otherCollections > 0 && (
+                      <span className="block text-[13px] text-text-2">
+                        Shared with {collections(c.otherCollections)}
+                      </span>
+                    )
+                  )}
                 </td>
                 <td className="whitespace-nowrap text-right">
                   <button
@@ -181,6 +346,7 @@ function AddForm({ collectionId, onDone }: { collectionId: string; onDone: () =>
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<CostCandidate | null>(null);
   const [notes, setNotes] = useState('');
+  const [allocation, setAllocation] = useState<Allocation>({ share: 'all', amount: '' });
   const first = useRef(true);
   const action = useCollectionAction(onDone);
 
@@ -199,6 +365,12 @@ function AddForm({ collectionId, onDone }: { collectionId: string; onDone: () =>
 
   const pick = (c: CostCandidate) => {
     setPicked(c);
+    // Already part-counted elsewhere: start from what is left rather than all of it.
+    setAllocation(
+      c.countedElsewhere > PENNY
+        ? { share: 'part', amount: asInput(Math.max(c.amount - c.countedElsewhere, 0)) }
+        : { share: 'all', amount: '' }
+    );
     setNotes(
       [
         c.accountName
@@ -265,8 +437,15 @@ function AddForm({ collectionId, onDone }: { collectionId: string; onDone: () =>
                       {c.accountName ? ` · ${c.accountNumber ?? ''} ${c.accountName}` : ''}
                     </span>
                   </span>
-                  <span className="shrink-0 tabular-nums text-[15px]">
+                  <span className="shrink-0 text-right tabular-nums text-[15px]">
                     {money(c.amount, c.currency, 2)}
+                    {c.countedElsewhere > PENNY && (
+                      <span className="block text-xs text-text-2">
+                        {c.countedElsewhere + PENNY >= c.amount
+                          ? 'All counted elsewhere'
+                          : `${money(Math.max(c.amount - c.countedElsewhere, 0), c.currency, 2)} left`}
+                      </span>
+                    )}
                   </span>
                 </label>
               </li>
@@ -286,6 +465,14 @@ function AddForm({ collectionId, onDone }: { collectionId: string; onDone: () =>
                 : 'No expense account found for it yet.'}
             </span>
           </p>
+          <AllocationField
+            value={allocation}
+            onChange={setAllocation}
+            total={picked.amount}
+            currency={picked.currency}
+            countedElsewhere={picked.countedElsewhere}
+            otherCollections={picked.otherCollections}
+          />
           <Field label="Notes">
             <Input value={notes} onChange={e => setNotes(e.target.value)} maxLength={400} />
           </Field>
@@ -298,7 +485,7 @@ function AddForm({ collectionId, onDone }: { collectionId: string; onDone: () =>
         </p>
       )}
       <Button
-        disabled={action.busy || !picked}
+        disabled={action.busy || !picked || allocationAmount(allocation, picked.amount) == null}
         onClick={() =>
           picked &&
           action.submit({
@@ -306,6 +493,7 @@ function AddForm({ collectionId, onDone }: { collectionId: string; onDone: () =>
             transactionId: picked.id,
             notes,
             costType: picked.costType,
+            allocatedAmount: allocationValue(allocation),
           })
         }
       >
@@ -332,7 +520,7 @@ export function EditCostDrawer({
       onOpenChange={o => !o && onClose()}
       eyebrow="Linked cost"
       title={cost ? payee(cost) : 'Cost'}
-      description="Category and notes for this linked cost"
+      description="Category, amount and notes for this linked cost"
     >
       {cost && open && <EditForm key={cost.id} cost={cost} onDone={onClose} />}
     </Drawer>
@@ -342,13 +530,26 @@ export function EditCostDrawer({
 function EditForm({ cost, onDone }: { cost: CostRow; onDone: () => void }) {
   const [type, setType] = useState(cost.costType);
   const [notes, setNotes] = useState(cost.notes ?? '');
+  const [allocation, setAllocation] = useState<Allocation>(
+    cost.allocatedAmount != null
+      ? { share: 'part', amount: asInput(cost.allocatedAmount) }
+      : { share: 'all', amount: '' }
+  );
   const action = useCollectionAction(onDone);
   return (
     <>
       <p className="text-[15px] text-text-2">
-        {money(cost.amount, cost.currency, 2)} on {shortDate(cost.occurredAt)}. The amount comes
-        from the bank transaction and cannot be changed here.
+        A {money(cost.transactionAmount, cost.currency, 2)} transaction on{' '}
+        {shortDate(cost.occurredAt)}.
       </p>
+      <AllocationField
+        value={allocation}
+        onChange={setAllocation}
+        total={cost.transactionAmount}
+        currency={cost.currency}
+        countedElsewhere={cost.countedElsewhere}
+        otherCollections={cost.otherCollections}
+      />
       <Field label="Category" hint="How this cost is grouped on the Overview.">
         <Input value={type} maxLength={80} onChange={e => setType(e.target.value)} />
       </Field>
@@ -361,9 +562,19 @@ function EditForm({ cost, onDone }: { cost: CostRow; onDone: () => void }) {
         </p>
       )}
       <Button
-        disabled={action.busy || !type.trim()}
+        disabled={
+          action.busy ||
+          !type.trim() ||
+          allocationAmount(allocation, cost.transactionAmount) == null
+        }
         onClick={() =>
-          action.submit({ intent: 'updateCost', costId: cost.id, costType: type, notes })
+          action.submit({
+            intent: 'updateCost',
+            costId: cost.id,
+            costType: type,
+            notes,
+            allocatedAmount: allocationValue(allocation),
+          })
         }
       >
         {action.busy ? 'Saving…' : 'Save'}
