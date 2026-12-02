@@ -670,6 +670,64 @@ test.describe('integrations', () => {
     await expect(page.locator('.eyebrow', { hasText: /^Needs you$/ })).toHaveCount(0);
   });
 
+  test('a server that cannot be reached says so, instead of offering a first app', async ({
+    page,
+  }) => {
+    await mockAgent(page);
+    // Registered after the stand-in, so it answers first: the list fails until `down` is cleared.
+    let down = true;
+    await page.route(
+      url => url.port !== '5180' && url.pathname === '/integrations/summary',
+      route => (down ? route.abort('failed') : route.fallback())
+    );
+    await page.goto('/integrations');
+
+    const alert = page
+      .getByRole('alert')
+      .filter({ hasText: 'Couldn’t reach the ThreadWise server' });
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('The request did not get through');
+    await expect(page.getByRole('region', { name: 'Connect your first app' })).toHaveCount(0);
+    await expect(page.getByText('Loading your integrations…')).toHaveCount(0);
+
+    down = false;
+    await alert.getByRole('button', { name: 'Try again' }).click();
+    await expect(appTile(page, 'Shopify')).toBeVisible();
+    await expect(alert).toHaveCount(0);
+  });
+
+  test('an error from the server is named, and a failed refresh keeps the list', async ({
+    page,
+  }) => {
+    await mockAgent(page);
+    let status = 503;
+    await page.route(
+      url => url.port !== '5180' && url.pathname === '/integrations/summary',
+      route =>
+        status === 200
+          ? route.fallback()
+          : route.fulfill({
+              status,
+              headers: { ...CORS, 'content-type': 'application/json' },
+              body: JSON.stringify({ detail: 'unavailable' }),
+            })
+    );
+    // The clock goes before the page loads, so the page's polling timer is one it controls.
+    await page.clock.install();
+    await page.goto('/integrations');
+    await expect(page.getByRole('alert')).toContainText('It answered with an error (503).');
+
+    status = 200;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(appTile(page, 'Shopify')).toBeVisible();
+
+    // The next poll fails: the apps stay, with a line saying they may be out of date.
+    status = 500;
+    await page.clock.runFor(16_000);
+    await expect(page.getByRole('alert')).toContainText('Couldn’t refresh just now');
+    await expect(appTile(page, 'Shopify')).toBeVisible();
+  });
+
   test('has no horizontal overflow, and no accessibility violations', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await mockAgent(page);

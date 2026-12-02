@@ -8,16 +8,18 @@
  * browser, as before, and polls every 15 seconds so progress shows up without a refresh.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { BookOpen } from 'phosphor-react';
 import { Button } from '~/components/ui/button';
 import { Drawer } from '~/components/ui/drawer';
+import { EmptyState } from '~/components/ui/empty-state';
 import { CompactHeader } from '~/components/ui/page-header';
 import { Stat, StatStrip } from '~/components/ui/stat-strip';
 import { useAuth } from '~/providers/AuthProvider';
 import {
+  AgentUnavailableError,
   getIntegrationsSummary,
   triggerSync,
   triggerNormalization,
@@ -38,6 +40,21 @@ import { AppTile, ConnectTile } from './AppTile';
 import { IntegrationCard } from './IntegrationCard';
 import { BrandLogo } from './logos';
 import { PROVIDERS, int, namesOf, needsYou, relativeTime, type ProviderKey } from './model';
+
+/** How often the list is asked for again, and when a load counts as slow enough to explain. */
+const POLL_MS = 15_000;
+const SLOW_AFTER_MS = 8_000;
+
+/** Why the list could not be loaded, in words, by what went wrong. */
+function unavailableMessage(error: AgentUnavailableError): string {
+  if (error.reason === 'timeout')
+    return 'It did not answer within a minute and a half. It may be starting up or down.';
+  if (error.reason === 'unreachable')
+    return 'The request did not get through. The server may be down or restarting, or your connection dropped.';
+  if (error.status === 401 || error.status === 403)
+    return 'It did not accept your session. Signing out and in again usually fixes this.';
+  return `It answered with an error (${error.status}).`;
+}
 
 /** What a failed Revolut sign-in says, by the reason code the callback route passes back. */
 const REVOLUT_ERRORS: Record<string, string> = {
@@ -110,14 +127,32 @@ export function IntegrationsPage() {
     entityId: string;
   } | null>(null);
 
-  // Fetch data
+  // Why the last load failed, if it did. The list from before stays on screen.
+  const [loadError, setLoadError] = useState<AgentUnavailableError | null>(null);
+  // A request is out (for Try again), and it has been out long enough to say so.
+  const [fetching, setFetching] = useState(false);
+  const [slow, setSlow] = useState(false);
+  // One request at a time: a server that is slow to answer must not get a new one every poll.
+  const inFlight = useRef(false);
+
   const fetchData = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setFetching(true);
+    const slowTimer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
     try {
-      const integrationsData = await getIntegrationsSummary(entity?.id);
-      setIntegrations(integrationsData);
+      setIntegrations(await getIntegrationsSummary(entity?.id));
+      setLoadError(null);
     } catch (error) {
-      console.error('Failed to fetch data:', error);
+      console.error('Failed to fetch integrations:', error);
+      setLoadError(
+        error instanceof AgentUnavailableError ? error : new AgentUnavailableError('unreachable')
+      );
     } finally {
+      clearTimeout(slowTimer);
+      inFlight.current = false;
+      setFetching(false);
+      setSlow(false);
       setLoading(false);
     }
   }, [entity?.id]);
@@ -125,7 +160,7 @@ export function IntegrationsPage() {
   useEffect(() => {
     fetchData();
     // Poll for updates
-    const interval = setInterval(fetchData, 15000);
+    const interval = setInterval(fetchData, POLL_MS);
     return () => clearInterval(interval);
   }, [fetchData]);
 
@@ -584,10 +619,33 @@ export function IntegrationsPage() {
 
         {loading ? (
           <p role="status" className="py-16 text-center text-[15px] text-text-2">
-            Loading your integrations…
+            {slow
+              ? 'Still loading. The server can take about a minute to start after a quiet spell.'
+              : 'Loading your integrations…'}
           </p>
+        ) : loadError && integrations.length === 0 ? (
+          // Nothing to show, and no telling whether anything is connected: say so, rather than
+          // offering to connect a first app.
+          <div role="alert">
+            <EmptyState
+              eyebrow="Integrations"
+              title="Couldn’t reach the ThreadWise server"
+              description={`${unavailableMessage(loadError)} This page tries again every 15 seconds.`}
+              action={
+                <Button variant="outline" onClick={() => fetchData()} disabled={fetching}>
+                  {fetching ? 'Trying…' : 'Try again'}
+                </Button>
+              }
+            />
+          </div>
         ) : (
           <>
+            {loadError && (
+              <p role="alert" className="text-[14px] text-text-2">
+                Couldn’t refresh just now, so this is what was last loaded.{' '}
+                {unavailableMessage(loadError)}
+              </p>
+            )}
             {shown.length > 0 && (
               <section aria-labelledby="apps-connected" className="space-y-3">
                 <h2 id="apps-connected" className="eyebrow">
