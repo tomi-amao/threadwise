@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ...normalization.utils import extract_rows
+from ...services import account_mapping as accts
 from ...services import invoice_matching, invoice_split
 from ...services.invoice_rules import VALID_STATUSES, InvoiceRuleError
 from ...services.invoice_service import DuplicateInvoiceError, invoice_service
@@ -1352,8 +1353,18 @@ async def update_transaction(
     Editable fields: description, counterparty_name, metadata.account_code,
     metadata.expense_category, excluded_reason.
 
+    account_code is a real chart of accounts number. It is checked (400 if it cannot be
+    posted to) and stored as metadata.ledger_account, which the journal uses before any
+    guess; metadata.account_code is kept in step for display.
+
     Re-journaling logic (when re_journal=true):
-    - If account_code changes: reverse existing expense journal, recreate.
+    - If account_code changes: write the journal on the new account, then void the
+      old one if it is a different journal. If the write fails nothing in the
+      ledger changes, the account is put back and the response is a 502.
+      journal_action is "reversed_and_recreated" for a posted journal and
+      "recreated" for a draft. With no live journal (never journaled, or voided),
+      a new account journals the transaction there (journal_action "created").
+    - re_journal_needed only when a transaction that was excluded is un-excluded.
     - If excluded_reason is set (non-empty): reverse existing journal if present.
     - If excluded_reason is cleared (''/null): offer to recreate journal
       (returns re_journal_needed=true in response for the UI to handle).
@@ -1379,6 +1390,8 @@ async def update_transaction(
         if not txn_rows:
             raise HTTPException(status_code=404, detail="Transaction not found")
         txn = txn_rows[0]
+        # Read before the update below changes the row.
+        was_excluded = bool(txn.get("excluded_reason"))
 
         # Build update payload
         updates: Dict[str, Any] = {
@@ -1398,10 +1411,26 @@ async def update_transaction(
         old_meta = txn.get("metadata") or {}
         new_meta = dict(old_meta)
         meta_changed = False
-        old_account_code = old_meta.get("account_code")
+        account_code = (request.account_code or "").strip() or None
+        # Compared with the account a person last chose, not metadata.account_code:
+        # that holds the normaliser's legacy code ("6100" for Marketing, 6010), so a
+        # real account number in it would be translated, or ignored, when journaling.
+        account_code_changed = account_code is not None and account_code != (
+            old_meta.get(accts.LEDGER_ACCOUNT_KEY)
+        )
 
-        if request.account_code is not None:
-            new_meta["account_code"] = request.account_code
+        if account_code is not None and account_code_changed:
+            # Refuse an account the journal could not post to before anything changes.
+            try:
+                account_id = await accts.get_account_id(account_code)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            if account_id is None:
+                raise HTTPException(
+                    status_code=400, detail=f"There is no account {account_code}."
+                )
+            new_meta["account_code"] = account_code
+            new_meta[accts.LEDGER_ACCOUNT_KEY] = account_code
             meta_changed = True
         if request.expense_category is not None:
             new_meta["expense_category"] = request.expense_category
@@ -1445,54 +1474,119 @@ async def update_transaction(
         being_excluded = (
             request.excluded_reason is not None and request.excluded_reason != ""
         )
+        # The drawer sends excluded_reason "" with every save, so it only un-excludes
+        # a transaction that was excluded.
         being_unexcluded = (
-            request.excluded_reason is not None and request.excluded_reason == ""
+            request.excluded_reason is not None
+            and request.excluded_reason == ""
+            and was_excluded
         )
-        account_code_changed = (
-            request.account_code is not None
-            and request.account_code != old_account_code
+        excluded_after = (
+            being_excluded if request.excluded_reason is not None else was_excluded
         )
 
-        if request.re_journal and existing_journal:
-            if being_excluded:
-                # Reverse the journal since transaction is now excluded
+        def _restore_meta():
+            return (
+                client.table("financial_transactions")
+                .update({"metadata": old_meta})
+                .eq("id", transaction_id)
+                .eq("entity_id", entity_id)
+                .execute()
+            )
+
+        if request.re_journal and existing_journal and being_excluded:
+            # Reverse the journal since transaction is now excluded
+            try:
+                await journal_service.reverse_journal(
+                    UUID(entity_id), UUID(existing_journal["id"])
+                )
+                journal_action = "reversed"
+            except (JournalError, Exception) as e:
+                logger.warning(
+                    "Could not reverse journal %s: %s", existing_journal["id"], e
+                )
+        elif request.re_journal and existing_journal and account_code_changed:
+            # Write the journal on the new account first, and only then void the old
+            # one: voiding first meant any failure to write left the transaction with
+            # no journal at all. force=True because the idempotency check would
+            # otherwise hand back the existing journal unchanged. The write is an
+            # upsert on (source, journal type), so when the old journal has the same
+            # type (the usual case) it is replaced in place, in one database
+            # transaction, and there is nothing left to void.
+            old_id = str(existing_journal["id"])
+            old_status = existing_journal.get("status")
+            try:
+                new_journal = await journal_service.create_expense_journal(
+                    UUID(entity_id), UUID(transaction_id), force=True
+                )
+            except (JournalError, Exception) as je:
+                logger.error(
+                    "Could not move transaction %s to account %s: %s",
+                    transaction_id,
+                    account_code,
+                    je,
+                )
+                await asyncio.to_thread(_restore_meta)
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"Could not post the journal to {account_code}, so its "
+                        f"journal and account were left as they were: {je}"
+                    ),
+                )
+            new_id = str((new_journal or {}).get("id") or "")
+            if new_id and new_id != old_id and old_status == "posted":
+                # A different journal (an invoice split, say): void the old one, and
+                # if that fails void the new one too rather than count it twice.
                 try:
-                    await journal_service.reverse_journal(
-                        UUID(entity_id), UUID(existing_journal["id"])
-                    )
-                    journal_action = "reversed"
+                    await journal_service.reverse_journal(UUID(entity_id), UUID(old_id))
                 except (JournalError, Exception) as e:
-                    logger.warning(
-                        "Could not reverse journal %s: %s", existing_journal["id"], e
-                    )
-            elif account_code_changed:
-                # Reverse and recreate with new account
-                try:
-                    await journal_service.reverse_journal(
-                        UUID(entity_id), UUID(existing_journal["id"])
-                    )
-                    journal_action = "reversed_and_recreated"
-                    # Recreate expense journal for the updated transaction.
-                    # force=True is required here: reverse_journal soft-voids
-                    # (never deletes) the old journal, so without it
-                    # create_expense_journal's own idempotency check would
-                    # find that same now-reversed journal and hand it back
-                    # unchanged instead of creating one under the new account
-                    # — silently leaving the transaction journaled under its
-                    # old, wrong account despite journal_action claiming
-                    # "reversed_and_recreated".
-                    try:
-                        new_journal = await journal_service.create_expense_journal(
-                            UUID(entity_id), UUID(transaction_id), force=True
+                    logger.error("Could not reverse journal %s: %s", old_id, e)
+                    if (new_journal or {}).get("status") == "posted":
+                        await journal_service.reverse_journal(
+                            UUID(entity_id), UUID(new_id)
                         )
-                    except (JournalError, Exception) as je:
-                        logger.warning("Could not recreate journal: %s", je)
-                        journal_action = "reversed_only"
-                except (JournalError, Exception) as e:
-                    logger.warning(
-                        "Could not reverse journal %s: %s", existing_journal["id"], e
+                    await asyncio.to_thread(_restore_meta)
+                    raise HTTPException(
+                        status_code=502,
+                        detail=(
+                            "Could not replace the existing journal, so it was "
+                            f"left as it was: {e}"
+                        ),
                     )
+            journal_action = (
+                "recreated" if old_status == "draft" else "reversed_and_recreated"
+            )
 
+        elif (
+            request.re_journal
+            and not existing_journal
+            and account_code_changed
+            and not excluded_after
+        ):
+            # No live journal (never journaled, or its journal was voided): choosing an
+            # account journals it there. force=True because a voided journal for it is
+            # still found by the idempotency check; the upsert brings that row back.
+            try:
+                new_journal = await journal_service.create_expense_journal(
+                    UUID(entity_id), UUID(transaction_id), force=True
+                )
+            except (JournalError, Exception) as je:
+                logger.error(
+                    "Could not journal transaction %s to account %s: %s",
+                    transaction_id,
+                    account_code,
+                    je,
+                )
+                await asyncio.to_thread(_restore_meta)
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"Could not post a journal to {account_code}, so the account "
+                        f"was left as it was: {je}"
+                    ),
+                )
+            journal_action = "created"
         elif being_unexcluded and not existing_journal:
             re_journal_needed = True
 

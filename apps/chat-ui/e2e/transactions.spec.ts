@@ -344,6 +344,8 @@ test.describe('transactions', () => {
         re_journal: true,
         excluded_reason: '',
       });
+      // The account was not touched, so it is not sent and the journal is left alone.
+      expect(api.patches[0].body).not.toHaveProperty('account_code');
       await page.keyboard.press('Escape');
       await expect(page.getByRole('list').locator('li > button').nth(3)).toContainText(
         'Postage (September)'
@@ -361,7 +363,9 @@ test.describe('transactions', () => {
 
       await drawer.getByRole('button', { name: 'Ledger account' }).click();
       await page.getByRole('option', { name: /6200 — Marketing/ }).click();
-      await expect(drawer).toContainText('Changing this reverses and recreates the journal entry.');
+      await expect(drawer).toContainText(
+        'Saving reverses and recreates the journal entry on this account.'
+      );
       await drawer.getByRole('button', { name: 'Save changes' }).click();
 
       await expect(

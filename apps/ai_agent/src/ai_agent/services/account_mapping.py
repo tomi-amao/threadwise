@@ -126,6 +126,17 @@ DIRECTORS_LOAN = "2230"  # Director's Loan Account (DLA) — personal funds / to
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# AN ACCOUNT A PERSON CHOSE
+# ═══════════════════════════════════════════════════════════════════════════════
+# The metadata key holding a real chart of accounts number that a person picked for a
+# transaction (the Transactions drawer, or the assistant's approved proposal). It is kept
+# apart from metadata.account_code, which the normaliser fills with the legacy codes below:
+# "6100" there means Marketing (6010), so the two cannot share one field.
+
+LEDGER_ACCOUNT_KEY = "ledger_account"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # NORMALISER LEGACY CODE → REAL ACCOUNT MAP
 # ═══════════════════════════════════════════════════════════════════════════════
 # The Revolut normaliser historically wrote these codes into
@@ -468,6 +479,8 @@ def resolve_expense_account(
     """Intelligently resolve the correct expense account for a transaction.
 
     Resolution order (first match wins):
+    0. ``metadata.ledger_account`` (:data:`LEDGER_ACCOUNT_KEY`), used as it is: the
+       account a person chose, already checked to be one that can be posted to
     1. ``metadata.expense_category`` via :data:`CATEGORY_ACCOUNT_MAP`
     2. ``metadata.account_code`` via :data:`NORMALISER_CODE_MAP`
     3. ``metadata.invoice_id`` semantic patterns (CLICKANDDROP, PISSX, UPS tracking)
@@ -487,6 +500,11 @@ def resolve_expense_account(
         account_number string, or ``None`` if uncategorisable
     """
     meta = metadata or {}
+
+    # 0. A person's choice beats every guess below.
+    chosen = str(meta.get(LEDGER_ACCOUNT_KEY) or "").strip()
+    if chosen:
+        return chosen
 
     # 1. Try expense_category → real account
     category = meta.get("expense_category")

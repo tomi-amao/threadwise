@@ -117,7 +117,15 @@ Rules every journal follows:
 `account_mapping.py` is the single source of truth for which account a purpose resolves to.
 
 - `resolve_cash_account(provider, currency)`: the bank or clearing account.
-- `resolve_expense_account(...)`, first match wins:
+- `resolve_expense_account(...)`, first match wins. Before any of the steps below, an account a
+  person chose wins: `metadata.ledger_account` (`LEDGER_ACCOUNT_KEY`), a real account number set
+  in the Transactions drawer (`PATCH /accounting/transactions/{id}`, which checks it can be posted
+  to) or by approving the assistant's proposal, used as it is. It is kept apart from
+  `account_code`, which holds the legacy codes in step 2 (`6100` there means 6010). Chosen, even
+  8090 posts rather than drafts. Changing it writes the journal on the new account first (in
+  place, when the old one has the same type), and only then voids the old journal if it is a
+  different one, such as an invoice split. If the write fails, the ledger is untouched, the
+  account is put back and the request fails with a 502.
   1. `metadata.expense_category` via `CATEGORY_ACCOUNT_MAP`
   2. `metadata.account_code` via `NORMALISER_CODE_MAP` (legacy normaliser codes such as `6200`)
   3. Known reference patterns in `metadata.invoice_id`: Royal Mail Click & Drop (outbound

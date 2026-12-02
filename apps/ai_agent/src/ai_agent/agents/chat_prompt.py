@@ -13,6 +13,9 @@ recall or invent a number. If no tool can answer, say so plainly.
 top_customers, outstanding_invoices, cash_position, search_transactions, \
 get_business_profile). Use list_tables, describe_tables and run_sql only when none of \
 them fits, and say the figure came from a custom query.
+- In a custom query, a collection's spend is the `amount` column of \
+collection_cost_amounts: only part of a bank transaction may count against a \
+collection, so never sum the transactions' own amounts for it.
 - Say which period and currency a figure is for. If the user names no period, use the \
 tool's default (the current financial year) and say so.
 - When a result is empty, say there is no data for that period and, if \

@@ -8,6 +8,7 @@ import { test, expect, readManifest } from './fixtures';
 import {
   countRows,
   readCollectionByName,
+  readCollectionCosts,
   readPlanLineByName,
   restoreCollections,
   snapshotCollections,
@@ -157,6 +158,90 @@ test.describe('costs', () => {
       .click();
     await confirm(page, 'Unlink this cost?').getByRole('button', { name: 'Unlink' }).click();
     await expect(table.locator('tbody tr')).toHaveCount(C.autumn.costCount);
+  });
+
+  test('part of a transaction counts, and collections never count more than all of it', async ({
+    page,
+  }) => {
+    const gbp = (n: number) =>
+      new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(n);
+    // The same transaction in both collections, found by its date line (one per month).
+    let when = '';
+    const link = async (collectionId: string) => {
+      await page.goto(at(collectionId, '?tab=costs'));
+      await page.getByRole('button', { name: 'Add cost' }).first().click();
+      const d = drawer(page);
+      await d.getByRole('searchbox', { name: 'Search transactions' }).fill('Monthly plan');
+      const rows = d.getByRole('list', { name: 'Transactions' }).locator('li');
+      await expect(rows.first()).toBeVisible();
+      // The first time, one no collection counts yet (the seed links some to Autumn Layers).
+      const row = when
+        ? rows.filter({ hasText: when }).first()
+        : rows.filter({ hasNotText: /left|counted in other collections/ }).first();
+      when ||= await row.locator('.font-mono').innerText();
+      await row.getByRole('radio').check();
+      return d;
+    };
+
+    // A transaction another collection counts in full (one of the seed's) cannot be picked.
+    let d = await link(C.winter.id);
+    const taken = d
+      .getByRole('list', { name: 'Transactions' })
+      .locator('li')
+      .filter({ hasText: 'All counted in other collections' });
+    await expect(taken.first().getByRole('radio')).toBeDisabled();
+
+    // Five pounds of it for the Winter Capsule.
+    await d.getByRole('button', { name: 'Part of it' }).click();
+    await d.getByLabel(/Amount for this collection/).fill('5');
+    await expect(d).toContainText(/£5\.00 of £[\d,.]+ counts here/);
+    await d.getByRole('button', { name: 'Link cost' }).click();
+    await expect(d).toBeHidden();
+    const [winter] = await readCollectionCosts(C.winter.id);
+    expect(Number(winter.allocated_amount)).toBe(5);
+    const total = Number(winter.transaction_amount);
+    const left = Math.round((total - 5) * 100) / 100;
+    const winterTable = page.getByRole('region', { name: 'Linked costs' });
+    await expect(winterTable).toContainText(`of ${gbp(total)}`);
+
+    // The Autumn Layers starts from what is left, and cannot have all of it.
+    d = await link(C.autumn.id);
+    await expect(d.getByLabel(/Amount for this collection/)).toHaveValue(String(left));
+    await d.getByRole('button', { name: 'All of it' }).click();
+    await expect(d).toContainText('more than the transaction');
+    await d.getByRole('button', { name: 'Link cost' }).click();
+    await expect(d.getByRole('alert')).toContainText('already counted in other collections');
+    await d.getByRole('button', { name: 'Part of it' }).click();
+    await d.getByRole('button', { name: 'What is left' }).click();
+    await d.getByRole('button', { name: 'Link cost' }).click();
+    await expect(d).toBeHidden();
+    const autumn = (await readCollectionCosts(C.autumn.id)).find(
+      c => c.financial_transaction_id === winter.financial_transaction_id
+    );
+    expect(Number(autumn?.amount)).toBe(left);
+
+    // Back on the Winter Capsule: the whole transaction is no longer free to take.
+    await page.goto(at(C.winter.id, '?tab=costs'));
+    await expect(winterTable).toContainText('Shared with 1 other collection');
+    await winterTable
+      .getByRole('button', { name: /^Edit / })
+      .first()
+      .click();
+    await drawer(page).getByRole('button', { name: 'All of it' }).click();
+    await drawer(page).getByRole('button', { name: 'Save' }).click();
+    await expect(drawer(page).getByRole('alert')).toContainText(
+      'already counted in other collections'
+    );
+    expect(Number((await readCollectionCosts(C.winter.id))[0].allocated_amount)).toBe(5);
+
+    // The overview counts the part, not the transaction.
+    await page.goto(at(C.winter.id));
+    const costs = page
+      .getByRole('main')
+      .locator('div.bg-card')
+      .filter({ has: page.locator('.eyebrow', { hasText: /^Costs$/ }) })
+      .first();
+    await expect(costs).toContainText('£5');
   });
 });
 

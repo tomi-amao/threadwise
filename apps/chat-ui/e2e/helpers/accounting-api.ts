@@ -352,19 +352,24 @@ export async function mockAccountingApi(
       stub.patches.push({ id: txn.id, body });
       const wasJournalled = !!txn.journalised_at;
       const wasExcluded = !!txn.excluded_reason;
-      const previousAccount = String(txn.metadata?.account_code ?? '');
+      // As the agent does: a change is compared with the account a person last chose.
+      const previousAccount = String(txn.metadata?.ledger_account ?? '');
 
       if (typeof body.description === 'string') txn.description = body.description;
       if (typeof body.counterparty_name === 'string')
         txn.counterparty_name = body.counterparty_name;
       txn.metadata = { ...(txn.metadata ?? {}) };
-      if (typeof body.account_code === 'string') txn.metadata.account_code = body.account_code;
+      if (typeof body.account_code === 'string') {
+        txn.metadata.account_code = body.account_code;
+        txn.metadata.ledger_account = body.account_code;
+      }
       if (typeof body.expense_category === 'string')
         txn.metadata.expense_category = body.expense_category;
       if (typeof body.excluded_reason === 'string')
         txn.excluded_reason = body.excluded_reason || null;
 
-      let action: 'none' | 'reversed' | 'reversed_and_recreated' | 'reversed_only' = 'none';
+      let action: 'none' | 'reversed' | 'reversed_and_recreated' | 'reversed_only' | 'recreated' =
+        'none';
       let reJournalNeeded = false;
       let newJournal: TransactionJournal | null = null;
       if (txn.excluded_reason) {
@@ -372,7 +377,11 @@ export async function mockAccountingApi(
         txn.journalised_at = null;
       } else if (wasExcluded) {
         reJournalNeeded = true;
-      } else if (wasJournalled && String(txn.metadata.account_code) !== previousAccount) {
+      } else if (
+        wasJournalled &&
+        typeof body.account_code === 'string' &&
+        body.account_code !== previousAccount
+      ) {
         action = 'reversed_and_recreated';
         newJournal = journalFor(txn, String(txn.metadata.account_code));
       }

@@ -101,8 +101,16 @@ export interface CostRow {
   vendor: string | null;
   description: string | null;
   occurredAt: string | null;
+  /** What counts against this collection: the allocation, or the whole transaction. */
   amount: number;
   currency: string;
+  /** The whole transaction, in the same (base) currency. */
+  transactionAmount: number;
+  /** The part a person set for this collection; null when the whole transaction counts. */
+  allocatedAmount: number | null;
+  /** How much of the transaction other collections count, and how many of them. */
+  countedElsewhere: number;
+  otherCollections: number;
 }
 
 export interface WeekPoint {
@@ -130,6 +138,10 @@ export interface CollectionDetail {
 }
 
 const num = (v: unknown): number => (v == null ? 0 : Number(v));
+
+/** A transaction's account from its metadata: the one a person chose, else the synced code. */
+const metaAccount = (meta: Record<string, unknown> | null | undefined): string =>
+  String(meta?.ledger_account ?? meta?.account_code ?? '').trim();
 
 const COLLECTION_COLUMNS =
   'id, name, slug, status, collection_type, starts_at, ends_at, launch_date, ' +
@@ -189,25 +201,50 @@ async function readRollup(supabase: SupabaseClient, collectionId?: string): Prom
   );
 }
 
-/** What a linked bank transaction counts as in a collection's costs: its amount in the base currency. */
-const costAmount = (t: { base_amount: unknown; amount: unknown } | null): number =>
-  Math.abs(num(t?.base_amount ?? t?.amount));
-
-interface DbCostWithTxn {
+/**
+ * A linked cost as the collection_cost_amounts view gives it: what it counts against its
+ * collection (an allocation, or the whole transaction in its base currency) and what other
+ * collections count of the same transaction. The view is the one definition of a collection's
+ * spend; the assistant's SQL reads it too.
+ */
+interface DbCostAmount {
   id: string;
   collection_id: string;
   financial_transaction_id: string;
   cost_type: string | null;
   notes: string | null;
-  financial_transactions: {
-    description: string | null;
-    counterparty_name: string | null;
-    amount: number | string | null;
-    base_amount: number | string | null;
-    occurred_at: string | null;
-    currency_code: string | null;
-    base_currency_code: string | null;
-  } | null;
+  description: string | null;
+  counterparty_name: string | null;
+  occurred_at: string | null;
+  currency: string | null;
+  transaction_amount: number | string | null;
+  allocated_amount: number | string | null;
+  amount: number | string | null;
+  counted_elsewhere: number | string | null;
+  other_collections: number | string | null;
+}
+
+const COST_AMOUNT_COLUMNS =
+  'id, collection_id, financial_transaction_id, cost_type, notes, description, ' +
+  'counterparty_name, occurred_at, currency, transaction_amount, allocated_amount, amount, ' +
+  'counted_elsewhere, other_collections';
+
+function toCostRow(c: DbCostAmount): CostRow {
+  return {
+    id: c.id,
+    transactionId: c.financial_transaction_id,
+    costType: c.cost_type || 'other',
+    notes: c.notes ?? null,
+    vendor: c.counterparty_name ?? null,
+    description: c.description ?? null,
+    occurredAt: c.occurred_at ?? null,
+    amount: num(c.amount),
+    currency: c.currency || 'GBP',
+    transactionAmount: num(c.transaction_amount),
+    allocatedAmount: c.allocated_amount == null ? null : num(c.allocated_amount),
+    countedElsewhere: num(c.counted_elsewhere),
+    otherCollections: num(c.other_collections),
+  };
 }
 
 /** The weekly revenue as a trend: the latest eight weeks that had any sales, oldest first. */
@@ -234,15 +271,14 @@ export async function getCollectionsIndex(supabase: SupabaseClient): Promise<Col
     fetchAllRows<{ id: string; collection_id: string }>('collection products', (from, to) =>
       supabase.from('collection_products').select('id, collection_id').order('id').range(from, to)
     ),
-    fetchAllRows<DbCostWithTxn>('collection costs', (from, to) =>
-      supabase
-        .from('collection_costs')
-        .select(
-          'id, collection_id, financial_transaction_id, cost_type, notes, ' +
-            'financial_transactions(description, counterparty_name, amount, base_amount, occurred_at, currency_code, base_currency_code)'
-        )
-        .order('id')
-        .range(from, to)
+    fetchAllRows<{ id: string; collection_id: string; amount: number | string | null }>(
+      'collection costs',
+      (from, to) =>
+        supabase
+          .from('collection_cost_amounts')
+          .select('id, collection_id, amount')
+          .order('id')
+          .range(from, to)
     ),
     fetchAllRows<{ id: string; collection_id: string }>('collection plans', (from, to) =>
       supabase.from('collection_plans').select('id, collection_id').order('id').range(from, to)
@@ -258,7 +294,7 @@ export async function getCollectionsIndex(supabase: SupabaseClient): Promise<Col
   for (const c of costRows) {
     const entry = costTotals.get(c.collection_id) ?? { count: 0, total: 0 };
     entry.count += 1;
-    entry.total += costAmount(c.financial_transactions);
+    entry.total += num(c.amount);
     costTotals.set(c.collection_id, entry);
   }
   const planned = new Set(plans.map(p => p.collection_id));
@@ -520,11 +556,8 @@ export async function getCollectionDetail(
       .order('created_at', { ascending: true })
       .order('id'),
     supabase
-      .from('collection_costs')
-      .select(
-        'id, collection_id, financial_transaction_id, cost_type, notes, ' +
-          'financial_transactions(description, counterparty_name, amount, base_amount, occurred_at, currency_code, base_currency_code)'
-      )
+      .from('collection_cost_amounts')
+      .select(COST_AMOUNT_COLUMNS)
       .eq('collection_id', collectionId)
       .order('created_at', { ascending: false })
       .order('id'),
@@ -586,20 +619,7 @@ export async function getCollectionDetail(
     };
   });
 
-  const costs: CostRow[] = ((costRes.data ?? []) as unknown as DbCostWithTxn[]).map(c => {
-    const t = c.financial_transactions;
-    return {
-      id: c.id,
-      transactionId: c.financial_transaction_id,
-      costType: c.cost_type || 'other',
-      notes: c.notes ?? null,
-      vendor: t?.counterparty_name ?? null,
-      description: t?.description ?? null,
-      occurredAt: t?.occurred_at ?? null,
-      amount: costAmount(t),
-      currency: t?.base_currency_code || t?.currency_code || 'GBP',
-    };
-  });
+  const costs: CostRow[] = ((costRes.data ?? []) as unknown as DbCostAmount[]).map(toCostRow);
 
   // Only this one plan needs a live rate, and only when the partner works in another currency.
   const fxRate =
@@ -628,6 +648,9 @@ export interface CostCandidate {
   occurredAt: string | null;
   amount: number;
   currency: string;
+  /** How much of it other collections already count (what is left is amount less this), and how many. */
+  countedElsewhere: number;
+  otherCollections: number;
   /** The expense account the transaction was journalled to, when there is one. */
   accountNumber: string | null;
   accountName: string | null;
@@ -704,13 +727,7 @@ export async function inferCostTypes(
         .in('journal_id', journalIds)
     : { data: [] as { journal_id: string; account_id: string; debit: number | string }[] };
 
-  const metaCodes = [
-    ...new Set(
-      transactions
-        .map(t => (t.metadata?.account_code ? String(t.metadata.account_code).trim() : ''))
-        .filter(Boolean)
-    ),
-  ];
+  const metaCodes = [...new Set(transactions.map(t => metaAccount(t.metadata)).filter(Boolean))];
   const accountIds = [...new Set((lineRows ?? []).map(l => l.account_id as string))];
   const [byId, byCode] = await Promise.all([
     accountIds.length
@@ -733,7 +750,7 @@ export async function inferCostTypes(
 
   for (const t of transactions) {
     const category = t.metadata?.expense_category ? String(t.metadata.expense_category).trim() : '';
-    const code = t.metadata?.account_code ? String(t.metadata.account_code).trim() : '';
+    const code = metaAccount(t.metadata);
 
     let account: AccountRow | null = null;
     const journalId = journalFor.get(t.id);
@@ -760,6 +777,36 @@ export async function inferCostTypes(
 }
 
 /** Outbound bank transactions that could be linked as a cost, newest first, not yet linked here. */
+/**
+ * How much of each transaction the collections it is linked to already count, and how many
+ * collections, by transaction id. `exceptCostId` leaves out the link being edited.
+ */
+export async function countedInCollections(
+  supabase: SupabaseClient,
+  transactionIds: string[],
+  exceptCostId?: string
+): Promise<Map<string, { amount: number; collections: number }>> {
+  const counted = new Map<string, { amount: number; collections: number }>();
+  if (transactionIds.length === 0) return counted;
+  const { data, error } = await supabase
+    .from('collection_cost_amounts')
+    .select('id, financial_transaction_id, amount')
+    .in('financial_transaction_id', transactionIds);
+  if (error) throw new Error(`Failed to read linked costs: ${error.message}`);
+  for (const row of (data ?? []) as {
+    id: string;
+    financial_transaction_id: string;
+    amount: number | string | null;
+  }[]) {
+    if (row.id === exceptCostId) continue;
+    const entry = counted.get(row.financial_transaction_id) ?? { amount: 0, collections: 0 };
+    entry.amount += num(row.amount);
+    entry.collections += 1;
+    counted.set(row.financial_transaction_id, entry);
+  }
+  return counted;
+}
+
 export async function searchCostCandidates(
   supabase: SupabaseClient,
   collectionId: string,
@@ -811,7 +858,13 @@ export async function searchCostCandidates(
     .filter(r => !taken.has(r.id))
     .slice(0, 25);
 
-  const inferred = await inferCostTypes(supabase, rows);
+  const [inferred, counted] = await Promise.all([
+    inferCostTypes(supabase, rows),
+    countedInCollections(
+      supabase,
+      rows.map(r => r.id)
+    ),
+  ]);
   return rows.map(r => {
     const i = inferred.get(r.id);
     return {
@@ -821,6 +874,8 @@ export async function searchCostCandidates(
       occurredAt: r.occurred_at ?? null,
       amount: Math.abs(num(r.base_amount ?? r.amount)),
       currency: r.base_currency_code || r.currency_code || 'GBP',
+      countedElsewhere: counted.get(r.id)?.amount ?? 0,
+      otherCollections: counted.get(r.id)?.collections ?? 0,
       accountNumber: i?.accountNumber ?? null,
       accountName: i?.accountName ?? null,
       costType: i?.costType ?? 'other',

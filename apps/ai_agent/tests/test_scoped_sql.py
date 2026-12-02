@@ -22,6 +22,7 @@ ALLOWED = [
     "select date_trunc('month', created_at), sum(amount) from payments group by 1",
     "select coalesce(sum(amount), 0)::numeric(12,2) from payments",
     "select * from orders order by created_at desc limit 5;",
+    "select collection_id, sum(amount) from collection_cost_amounts group by 1",
 ]
 
 REFUSED = {
