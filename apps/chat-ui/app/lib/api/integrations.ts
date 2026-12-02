@@ -122,29 +122,54 @@ export interface CreateExternalSourceRequest {
  *
  * @param entityId - Optional entity ID to filter by user's company
  */
+/**
+ * The agent could not give the list. `reason`: it did not answer in time (`timeout`), the request
+ * never got an answer (`unreachable`), or it answered with an error (`refused`, with `status`).
+ */
+export class AgentUnavailableError extends Error {
+  constructor(
+    readonly reason: 'timeout' | 'unreachable' | 'refused',
+    readonly status?: number
+  ) {
+    super(reason === 'refused' ? `The agent answered ${status}` : `The agent is ${reason}`);
+    this.name = 'AgentUnavailableError';
+  }
+}
+
+/** Long enough for the free Render service to wake (about a minute), not for ever. */
+export const SUMMARY_TIMEOUT_MS = 90_000;
+
+/**
+ * The business's integrations. Throws `AgentUnavailableError` rather than returning an empty list,
+ * so the page can tell "nothing connected" from "the server did not answer".
+ */
 export async function getIntegrationsSummary(entityId?: string): Promise<IntegrationSummary[]> {
   const baseUrl = getApiBaseUrl();
   const params = entityId ? `?entity_id=${entityId}` : '';
 
+  let response: Response;
   try {
-    const response = await agentFetch(`${baseUrl}/integrations/summary${params}`, {
+    response = await agentFetch(`${baseUrl}/integrations/summary${params}`, {
       method: 'GET',
       headers: {
         'Content-Type': 'application/json',
       },
+      signal: AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
     });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('Failed to fetch integrations:', response.status, errorText);
-      return [];
-    }
-
-    return await response.json();
   } catch (error) {
-    console.error('Error fetching integrations:', error);
-    return [];
+    // A server that is down or still starting fails the browser's CORS preflight (the host's own
+    // error reply has no CORS headers), so all the browser reports is "Failed to fetch".
+    const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+    throw new AgentUnavailableError(timedOut ? 'timeout' : 'unreachable');
   }
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => '');
+    console.error('Failed to fetch integrations:', response.status, errorText);
+    throw new AgentUnavailableError('refused', response.status);
+  }
+
+  return await response.json();
 }
 
 /**

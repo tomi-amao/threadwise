@@ -108,10 +108,11 @@ databases:
   # LangGraph's own state only. Separate from Supabase, which holds the business data.
   - name: threadwise-langgraph-db
     region: frankfurt
-    # Free, for testing: it expires 30 days after creation (then 14 days' grace to upgrade before
-    # Render deletes it, taking every chat thread with it), 1 GB, no backups, one per workspace.
-    # The smallest paid plan, 0.1c-256mb, does not expire.
-    plan: free
+    # The smallest paid plan (0.1 CPU, 256 MB, $6 a month). It does not expire. The free plan
+    # expired 30 days after creation and stopped the agent: the LangGraph server cannot start
+    # without this database, so every browser call to it failed (as a CORS error, since Render's
+    # timeout reply has no CORS headers). Never move it back to `free`.
+    plan: 0.1c-256mb
     databaseName: langgraph
     user: langgraph
     postgresMajorVersion: '17'

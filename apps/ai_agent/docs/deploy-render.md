@@ -14,24 +14,26 @@ browser ──> Vercel (chat-ui, fra1) ──> Render: threadwise-ai-agent (fran
 
 ## What it costs to run
 
-Nothing: `render.yaml` uses Render's free plans for all three, so no payment method is needed.
-That suits testing, with these costs instead (Render's free plan page has the details):
+About $6 a month: the Postgres is on `0.1c-256mb`, the smallest paid plan, and the web service and
+Key Value are on Render's free plans. A paid plan needs a payment method on the Render workspace.
+The free plans come with these costs (Render's free plan page has the details):
 
 - **The web service sleeps** after 15 minutes without traffic and takes about a minute to wake,
   on top of the app's own ~7 s start-up. The first assistant question after a quiet spell is
   slow and may time out in the browser; ask again once it is up. The workspace gets 750 free
   instance hours a month (a sleeping service uses none), and builds count against the free
   build minutes.
-- **The Postgres expires 30 days after creation.** After a 14-day grace period Render deletes
-  it, and every chat thread with it. To keep going, upgrade it, or delete it and sync the
-  Blueprint again to get a new one (the service picks up the new `DATABASE_URI` from
-  `fromDatabase`). One free Postgres per workspace; 1 GB; no backups.
+- **Why the Postgres is not free:** a free Postgres expires 30 days after creation (then Render
+  deletes it after a 14-day grace period, and every chat thread with it). In December 2026 it
+  expired, the LangGraph server could not start without it, and every browser call to the agent
+  failed. The browser reported that as a CORS error, because Render's timeout reply has no CORS
+  headers. Keep it on a paid plan. Check that `curl .../ok` answers before you look at
+  `CORS_ALLOW_ORIGINS`.
 - **The Key Value keeps nothing across a restart**, so runs in flight at that moment are lost.
   One free Key Value per workspace.
 
-For always-on, change the `plan:` lines in `render.yaml`: `0.5c-512mb` for the web service (the
-server idles at about 240 MB) and `0.1c-256mb` for Postgres. Paid plans need a payment method on
-the Render workspace; check Render's pricing page for the figures.
+For an always-on web service, change its `plan:` in `render.yaml` to `0.5c-512mb` (the server
+idles at about 240 MB). Check Render's pricing page for the figures.
 
 ## One-time setup
 
