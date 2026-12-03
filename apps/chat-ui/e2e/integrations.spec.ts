@@ -358,6 +358,40 @@ test.describe('integrations', () => {
       .toBeGreaterThanOrEqual(2);
   });
 
+  test('the sync and load menus open fully on screen, at every width', async ({ page }) => {
+    await mockAgent(page);
+    await page.goto('/integrations');
+    const shop = await openApp(page, 'Shopify');
+    const viewport = page.viewportSize()!;
+
+    for (const label of ['sync all data', 'load data']) {
+      const caret = shop.getByRole('button', { name: `More ways to ${label}` });
+      await caret.scrollIntoViewIfNeeded();
+      await caret.click();
+      const menu = page.getByRole('menu');
+      await expect(menu).toBeVisible();
+      // Placed once measured; wait for it to settle before reading where it is.
+      await expect(menu).toHaveCSS('visibility', 'visible');
+      const box = (await menu.boundingBox())!;
+      // The drawer scrolls, and clips what sticks out of it: the menu must be inside it too.
+      // Measured now, once its slide-in has finished.
+      const drawer = (await page.getByRole('dialog').boundingBox())!;
+      expect(box.x, `${label}: left edge`).toBeGreaterThanOrEqual(Math.max(0, drawer.x));
+      expect(box.x + box.width, `${label}: right edge`).toBeLessThanOrEqual(
+        Math.min(viewport.width, drawer.x + drawer.width) + 0.5
+      );
+      expect(box.y, `${label}: top edge`).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height, `${label}: bottom edge`).toBeLessThanOrEqual(
+        viewport.height + 0.5
+      );
+      // Every choice can be tapped where it is.
+      for (const item of await menu.getByRole('menuitem').all())
+        await expect(item).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+    }
+  });
+
   test('the menu closes with Escape, and the app stays open', async ({ page }) => {
     await mockAgent(page);
     await page.goto('/integrations');
