@@ -1,0 +1,96 @@
+/**
+ * Consignment sales on a collection: partners, stock sent, and reports in both styles. Runs in
+ * the `mutations` project and puts every row back as it found it.
+ */
+
+import type { Page } from '@playwright/test';
+import { test, expect, readManifest } from './fixtures';
+import { restoreCollections, snapshotCollections, type CollectionSnapshot } from './helpers/db';
+
+const C = readManifest().collections;
+const P = C.partner;
+
+let before: CollectionSnapshot;
+test.beforeEach(async () => {
+  before = await snapshotCollections();
+});
+test.afterEach(async () => {
+  await restoreCollections(before);
+});
+
+const at = (query = '') => `/collections/${C.autumn.id}?tab=partners${query}`;
+const drawer = (page: Page) => page.getByRole('dialog');
+const card = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
+/** The row of the partner's stock table for the seeded product: sent, returned, sold, left. */
+const holding = (page: Page, name: string) =>
+  card(page, name).getByRole('row').filter({ hasText: P.productName });
+
+async function fillLine(page: Page, countLabel: string, count: string, price?: string) {
+  const d = drawer(page);
+  await d.getByLabel('Product, line 1').selectOption(P.productId);
+  await d.getByLabel(`${countLabel}, line 1`).fill(count);
+  if (price) await d.getByLabel(/^Price .*, line 1$/).fill(price);
+}
+
+test.describe('partner sales', () => {
+  test('running totals count only what is new', async ({ page }) => {
+    await page.goto(at());
+    await expect(card(page, P.name)).toContainText(P.yours);
+    await expect(holding(page, P.name).getByRole('cell').nth(5)).toHaveText(String(P.remaining));
+
+    await page.goto(at('&drawer=report'));
+    await fillLine(page, 'Total sold', String(P.sold + 2), '100');
+    await drawer(page).getByRole('button', { name: 'Add report' }).click();
+    await expect(drawer(page)).toBeHidden();
+    await expect(holding(page, P.name).getByRole('cell').nth(4)).toHaveText(String(P.sold + 2));
+    await expect(holding(page, P.name).getByRole('cell').nth(5)).toHaveText(
+      String(P.remaining - 2)
+    );
+
+    // A second report to the same date would count twice.
+    await page.goto(at('&drawer=report'));
+    await fillLine(page, 'Total sold', '20', '100');
+    await drawer(page).getByRole('button', { name: 'Add report' }).click();
+    await expect(drawer(page).getByRole('alert')).toContainText('already a report');
+  });
+
+  test('a new partner reporting new sales: stock out, then a report', async ({ page }) => {
+    await page.goto(at('&drawer=partner'));
+    let d = drawer(page);
+    await d.getByLabel('Name', { exact: true }).fill('E2E Stockist');
+    await d.getByLabel('They keep (%)').fill('40');
+    await d.getByRole('button', { name: 'Add partner' }).click();
+    await expect(d).toBeHidden();
+
+    await page.goto(at('&drawer=stock'));
+    d = drawer(page);
+    await d.getByLabel('Partner').selectOption({ label: 'E2E Stockist' });
+    await fillLine(page, 'Units', '6');
+    await d.getByRole('button', { name: 'Save' }).click();
+    await expect(d).toBeHidden();
+
+    await page.goto(at('&drawer=report'));
+    d = drawer(page);
+    await d.getByLabel('Partner').selectOption({ label: 'E2E Stockist' });
+    await fillLine(page, 'Sold', '2', '50');
+    await d.getByRole('button', { name: 'Add report' }).click();
+    await expect(d).toBeHidden();
+
+    await expect(holding(page, 'E2E Stockist').getByRole('cell').nth(5)).toHaveText('4');
+    // 2 at £50, less their 40%.
+    await expect(card(page, 'E2E Stockist')).toContainText('£60.00');
+  });
+
+  test('deleting a report works the running totals out again', async ({ page }) => {
+    await page.goto(at());
+    // The oldest report (4 of the 7): without it, the later total of 7 still says 7 sold.
+    await card(page, P.name)
+      .getByRole('button', { name: /^Delete report/ })
+      .last()
+      .click();
+    await drawer(page).getByRole('button', { name: 'Delete' }).click();
+    await expect(drawer(page)).toBeHidden();
+    await expect(card(page, P.name).getByRole('button', { name: /^Delete report/ })).toHaveCount(1);
+    await expect(holding(page, P.name).getByRole('cell').nth(4)).toHaveText(String(P.sold));
+  });
+});

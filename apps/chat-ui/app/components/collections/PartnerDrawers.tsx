@@ -1,0 +1,473 @@
+/** The partner sales drawers: a partner and their terms, stock moved, and a sales report. */
+
+import { useState } from 'react';
+import { Plus, Trash } from 'phosphor-react';
+import { Button } from '~/components/ui/button';
+import { Drawer } from '~/components/ui/drawer';
+import { Field } from '~/components/ui/field';
+import { Input } from '~/components/ui/input';
+import { NativeSelect } from '~/components/ui/native-select';
+import { Textarea } from '~/components/ui/textarea';
+import type { ProductOption } from '~/lib/api/collections.server';
+import {
+  REPORT_STYLES,
+  itemKey,
+  type PartnerSalesData,
+  type SalesPartner,
+} from '~/lib/partner-sales';
+import { useCollectionAction } from './use-collection-action';
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+function ActionError({ error }: { error: string | null }) {
+  return error ? (
+    <p role="alert" className="text-[14px] text-destructive">
+      {error}
+    </p>
+  ) : null;
+}
+
+export function PartnerDrawer({
+  partner,
+  open,
+  onClose,
+}: {
+  partner: SalesPartner | null;
+  open: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Drawer
+      open={open}
+      onOpenChange={o => !o && onClose()}
+      eyebrow="Sales partner"
+      title={partner ? partner.name : 'Add a partner.'}
+      description="Who sells on your behalf, what they keep and how they report"
+    >
+      {open && <PartnerForm key={partner?.id ?? 'new'} partner={partner} onDone={onClose} />}
+    </Drawer>
+  );
+}
+
+function PartnerForm({ partner, onDone }: { partner: SalesPartner | null; onDone: () => void }) {
+  const [name, setName] = useState(partner?.name ?? '');
+  const [style, setStyle] = useState<string>(partner?.reportStyle ?? 'new_sales');
+  const [commission, setCommission] = useState(String(partner?.commissionPct ?? ''));
+  const [currency, setCurrency] = useState(partner?.currency ?? 'GBP');
+  const action = useCollectionAction(onDone);
+  const locked = !!partner?.hasReports;
+
+  return (
+    <>
+      <Field label="Name">
+        <Input value={name} onChange={e => setName(e.target.value)} />
+      </Field>
+      <Field
+        label="Their reports show"
+        hint={locked ? 'Fixed once they have sent a report.' : undefined}
+      >
+        <NativeSelect
+          aria-label="Their reports show"
+          shape="field"
+          className="w-full"
+          value={style}
+          disabled={locked}
+          onChange={e => setStyle(e.target.value)}
+        >
+          {REPORT_STYLES.map(s => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
+        </NativeSelect>
+      </Field>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="They keep (%)" hint="Their commission on each sale.">
+          <Input
+            type="number"
+            min={0}
+            max={100}
+            step="0.01"
+            inputMode="decimal"
+            value={commission}
+            onChange={e => setCommission(e.target.value)}
+          />
+        </Field>
+        <Field label="Currency">
+          <Input
+            value={currency}
+            maxLength={3}
+            disabled={locked}
+            onChange={e => setCurrency(e.target.value.toUpperCase())}
+          />
+        </Field>
+      </div>
+      <ActionError error={action.error} />
+      <Button
+        disabled={action.busy}
+        onClick={() =>
+          action.submit({
+            intent: 'savePartner',
+            partnerId: partner?.id ?? '',
+            name,
+            reportStyle: style,
+            commissionPct: commission,
+            currency,
+          })
+        }
+      >
+        {action.busy ? 'Saving…' : partner ? 'Save' : 'Add partner'}
+      </Button>
+    </>
+  );
+}
+
+// ─── Product rows, shared by stock and reports ────────────────────────
+
+interface Row {
+  key: number;
+  productId: string;
+  size: string;
+  count: string;
+  price: string;
+}
+
+const blank = (key: number): Row => ({ key, productId: '', size: '', count: '', price: '' });
+
+function useRows() {
+  const [rows, setRows] = useState<Row[]>([blank(0)]);
+  return {
+    rows,
+    add: () => setRows(r => [...r, blank(r[r.length - 1].key + 1)]),
+    remove: (key: number) => setRows(r => r.filter(x => x.key !== key)),
+    update: (key: number, patch: Partial<Row>) =>
+      setRows(r => r.map(x => (x.key === key ? { ...x, ...patch } : x))),
+    json: () =>
+      JSON.stringify(
+        rows.map(({ productId, size, count, price }) => ({ productId, size, count, price }))
+      ),
+  };
+}
+
+function ProductRows({
+  state,
+  products,
+  countLabel,
+  priceLabel,
+  priceFor,
+}: {
+  state: ReturnType<typeof useRows>;
+  products: ProductOption[];
+  countLabel: string;
+  /** Set for reports: each line has a selling price. */
+  priceLabel?: string;
+  /** A price to fill in when a product and size are chosen. */
+  priceFor?: (productName: string, size: string) => number | null;
+}) {
+  const fill = (row: Row, productId: string, size: string) => {
+    const name = products.find(p => p.id === productId)?.name;
+    const known = name ? priceFor?.(name, size) : null;
+    state.update(row.key, {
+      productId,
+      size,
+      ...(row.price === '' && known != null ? { price: String(known) } : {}),
+    });
+  };
+
+  return (
+    <>
+      {state.rows.map((row, index) => {
+        const sizes = products.find(p => p.id === row.productId)?.sizes ?? [];
+        const n = index + 1;
+        return (
+          <fieldset key={row.key} className="space-y-3 rounded-xl border p-3.5">
+            <legend className="eyebrow px-1">Line {n}</legend>
+            <div className="flex items-center gap-2">
+              <NativeSelect
+                aria-label={`Product, line ${n}`}
+                shape="field"
+                className="w-full"
+                value={row.productId}
+                onChange={e => fill(row, e.target.value, '')}
+              >
+                <option value="">Choose a product</option>
+                {products.map(p => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </NativeSelect>
+              {state.rows.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => state.remove(row.key)}
+                  aria-label={`Remove line ${n}`}
+                  className="ml-auto inline-flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Trash size={16} weight="light" aria-hidden />
+                </button>
+              )}
+            </div>
+            <div className={priceLabel ? 'grid grid-cols-3 gap-3' : 'grid grid-cols-2 gap-3'}>
+              <Field label="Size">
+                {sizes.length > 0 ? (
+                  <NativeSelect
+                    aria-label={`Size, line ${n}`}
+                    shape="field"
+                    className="w-full"
+                    value={row.size}
+                    onChange={e => fill(row, row.productId, e.target.value)}
+                  >
+                    <option value="">None</option>
+                    {sizes.map(s => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                ) : (
+                  <Input
+                    aria-label={`Size, line ${n}`}
+                    value={row.size}
+                    onChange={e => state.update(row.key, { size: e.target.value })}
+                  />
+                )}
+              </Field>
+              <Field label={countLabel}>
+                <Input
+                  aria-label={`${countLabel}, line ${n}`}
+                  type="number"
+                  step={1}
+                  value={row.count}
+                  onChange={e => state.update(row.key, { count: e.target.value })}
+                />
+              </Field>
+              {priceLabel && (
+                <Field label={priceLabel}>
+                  <Input
+                    aria-label={`${priceLabel}, line ${n}`}
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    inputMode="decimal"
+                    value={row.price}
+                    onChange={e => state.update(row.key, { price: e.target.value })}
+                  />
+                </Field>
+              )}
+            </div>
+          </fieldset>
+        );
+      })}
+      <Button variant="outline" size="sm" onClick={state.add}>
+        <Plus size={14} weight="bold" aria-hidden /> Add line
+      </Button>
+    </>
+  );
+}
+
+function PartnerSelect({
+  partners,
+  value,
+  onChange,
+}: {
+  partners: SalesPartner[];
+  value: string;
+  onChange: (id: string) => void;
+}) {
+  return (
+    <Field label="Partner">
+      <NativeSelect
+        aria-label="Partner"
+        shape="field"
+        className="w-full"
+        value={value}
+        onChange={e => onChange(e.target.value)}
+      >
+        {partners.map(p => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </NativeSelect>
+    </Field>
+  );
+}
+
+// ─── Stock sent or returned ───────────────────────────────────────────
+
+export function PartnerStockDrawer({
+  data,
+  products,
+  open,
+  onClose,
+}: {
+  data: PartnerSalesData;
+  products: ProductOption[];
+  open: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Drawer
+      open={open && data.partners.length > 0}
+      onOpenChange={o => !o && onClose()}
+      eyebrow="Consignment stock"
+      title="Sent or returned."
+      description="Record units sent to a partner, or units that came back"
+    >
+      {open && <StockForm data={data} products={products} onDone={onClose} />}
+    </Drawer>
+  );
+}
+
+function StockForm({
+  data,
+  products,
+  onDone,
+}: {
+  data: PartnerSalesData;
+  products: ProductOption[];
+  onDone: () => void;
+}) {
+  const [partnerId, setPartnerId] = useState(data.partners[0]?.id ?? '');
+  const [kind, setKind] = useState('sent');
+  const [movedOn, setMovedOn] = useState(today);
+  const state = useRows();
+  const action = useCollectionAction(onDone);
+
+  return (
+    <>
+      <PartnerSelect partners={data.partners} value={partnerId} onChange={setPartnerId} />
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="What happened">
+          <NativeSelect
+            aria-label="What happened"
+            shape="field"
+            className="w-full"
+            value={kind}
+            onChange={e => setKind(e.target.value)}
+          >
+            <option value="sent">Sent to them</option>
+            <option value="returned">Returned to you</option>
+          </NativeSelect>
+        </Field>
+        <Field label="Date">
+          <Input type="date" value={movedOn} onChange={e => setMovedOn(e.target.value)} />
+        </Field>
+      </div>
+      <ProductRows state={state} products={products} countLabel="Units" />
+      <ActionError error={action.error} />
+      <Button
+        disabled={action.busy}
+        onClick={() =>
+          action.submit({
+            intent: 'addPartnerStock',
+            partnerId,
+            kind,
+            movedOn,
+            lines: state.json(),
+          })
+        }
+      >
+        {action.busy ? 'Saving…' : 'Save'}
+      </Button>
+    </>
+  );
+}
+
+// ─── A sales report ───────────────────────────────────────────────────
+
+export function PartnerReportDrawer({
+  data,
+  products,
+  open,
+  onClose,
+}: {
+  data: PartnerSalesData;
+  products: ProductOption[];
+  open: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Drawer
+      open={open && data.partners.length > 0}
+      onOpenChange={o => !o && onClose()}
+      eyebrow="Sales report"
+      title="What they sold."
+      description="Enter a partner's sales report"
+    >
+      {open && <ReportForm data={data} products={products} onDone={onClose} />}
+    </Drawer>
+  );
+}
+
+function ReportForm({
+  data,
+  products,
+  onDone,
+}: {
+  data: PartnerSalesData;
+  products: ProductOption[];
+  onDone: () => void;
+}) {
+  const [partnerId, setPartnerId] = useState(data.partners[0]?.id ?? '');
+  const [periodStart, setPeriodStart] = useState('');
+  const [periodEnd, setPeriodEnd] = useState(today);
+  const [notes, setNotes] = useState('');
+  const state = useRows();
+  const action = useCollectionAction(onDone);
+  const partner = data.partners.find(p => p.id === partnerId);
+  const running = partner?.reportStyle === 'running_total';
+
+  // What this partner last sold the item for (reports are newest first).
+  const lastPrice = (productName: string, size: string) =>
+    data.reports
+      .filter(r => r.partnerId === partnerId)
+      .flatMap(r => r.lines)
+      .find(l => itemKey(l.productName, l.size) === itemKey(productName, size))?.unitPrice ?? null;
+
+  return (
+    <>
+      <PartnerSelect partners={data.partners} value={partnerId} onChange={setPartnerId} />
+      <p className="rounded-xl bg-accent-tint px-3.5 py-2.5 text-[14px] text-accent-text">
+        {running
+          ? `${partner?.name} reports running totals: enter the total sold to date. Only the increase since their last report is counted.`
+          : `${partner?.name} reports new sales: enter what sold since their last report. Use a negative number for customer returns.`}
+      </p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="From (optional)">
+          <Input type="date" value={periodStart} onChange={e => setPeriodStart(e.target.value)} />
+        </Field>
+        <Field label="Up to">
+          <Input type="date" value={periodEnd} onChange={e => setPeriodEnd(e.target.value)} />
+        </Field>
+      </div>
+      <ProductRows
+        state={state}
+        products={products}
+        countLabel={running ? 'Total sold' : 'Sold'}
+        priceLabel={`Price (${partner?.currency ?? 'GBP'})`}
+        priceFor={lastPrice}
+      />
+      <Field label="Notes">
+        <Textarea rows={2} value={notes} onChange={e => setNotes(e.target.value)} />
+      </Field>
+      <ActionError error={action.error} />
+      <Button
+        disabled={action.busy}
+        onClick={() =>
+          action.submit({
+            intent: 'addPartnerReport',
+            partnerId,
+            periodStart,
+            periodEnd,
+            notes,
+            lines: state.json(),
+          })
+        }
+      >
+        {action.busy ? 'Saving…' : 'Add report'}
+      </Button>
+    </>
+  );
+}

@@ -606,6 +606,10 @@ export async function readTxnInvoiceId(id: string): Promise<string | undefined> 
 
 const COLLECTION_TABLES = [
   // Children first, so deleting what a test added never trips a foreign key.
+  'collection_partner_report_lines',
+  'collection_partner_reports',
+  'collection_partner_stock',
+  'sales_partners',
   'collection_plan_lines',
   'collection_plan_costs',
   'collection_plans',

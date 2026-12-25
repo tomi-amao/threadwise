@@ -21,6 +21,8 @@ import {
 } from '~/lib/collection-plans';
 import { COLLECTION_STATUSES, type CollectionStatus } from '~/lib/collection-status';
 import { fetchFxRate, type FxRateResult } from './collection-plans.server';
+import { getPartnerSales } from './partner-sales.server';
+import type { PartnerSalesData } from '~/lib/partner-sales';
 import { fetchAllRows } from './paginate.server';
 
 export { COLLECTION_STATUSES, type CollectionStatus };
@@ -135,6 +137,7 @@ export interface CollectionDetail {
   productOptions: ProductOption[];
   plan: PlanData | null;
   fxRate: FxRateResult | null;
+  partnerSales: PartnerSalesData;
 }
 
 const num = (v: unknown): number => (v == null ? 0 : Number(v));
@@ -545,7 +548,7 @@ export async function getCollectionDetail(
   const { data: entityRow } = await supabase.from('entities').select('name').limit(1).maybeSingle();
   const entityName = (entityRow as { name: string | null } | null)?.name ?? null;
 
-  const [membershipRes, costRes, productRes, rollup, plan] = await Promise.all([
+  const [membershipRes, costRes, productRes, rollup, plan, partnerSales] = await Promise.all([
     supabase
       .from('collection_products')
       .select(
@@ -572,6 +575,7 @@ export async function getCollectionDetail(
     ),
     readRollup(supabase, collectionId),
     getPlan(supabase, collectionId, entityName),
+    getPartnerSales(supabase, collectionId),
   ]);
   if (membershipRes.error)
     throw new Error(`Failed to load products: ${membershipRes.error.message}`);
@@ -636,6 +640,7 @@ export async function getCollectionDetail(
     productOptions: productRes.map(toProductOption),
     plan,
     fxRate,
+    partnerSales,
   };
 }
 

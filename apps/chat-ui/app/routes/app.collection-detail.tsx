@@ -1,7 +1,7 @@
 /**
  * Collection Route (Protected)
  *
- * One collection: overview, plan, products and costs. Reads and writes run as the signed-in
+ * One collection: overview, plan, products, costs and partner sales. Reads and writes run as the signed-in
  * user, so row-level security keeps every row inside their own business; each change is looked
  * up under the collection in the URL.
  */
@@ -12,6 +12,7 @@ import { RouteErrorBoundary } from '~/components/RouteErrorBoundary';
 import { CollectionPage } from '~/components/collections/CollectionPage';
 import * as actions from '~/lib/api/collections-actions.server';
 import { getCollectionDetail } from '~/lib/api/collections.server';
+import * as partners from '~/lib/api/partner-sales.server';
 import { getUserEntity } from '~/lib/api/entity.server';
 import { getRequestSupabaseClient, requireUser } from '~/lib/supabase-server';
 
@@ -32,7 +33,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const collectionId = params.collectionId!;
   const form = await request.formData();
 
-  const needsEntity = new Set(['addCost', 'createPlan']);
+  const needsEntity = new Set(['addCost', 'createPlan', 'savePartner', 'addPartnerStock']);
   const intent = String(form.get('intent') ?? '');
   const entity = needsEntity.has(intent) ? await getUserEntity(request) : null;
   if (needsEntity.has(intent) && !entity) {
@@ -42,6 +43,16 @@ export async function action({ request, params }: ActionFunctionArgs) {
   switch (intent) {
     case 'updateCollection':
       return actions.updateCollection(supabase, collectionId, form);
+    case 'savePartner':
+      return partners.savePartner(supabase, entity!.id, form);
+    case 'addPartnerStock':
+      return partners.addPartnerStock(supabase, entity!.id, collectionId, form);
+    case 'removePartnerStock':
+      return partners.removePartnerStock(supabase, collectionId, form);
+    case 'addPartnerReport':
+      return partners.addPartnerReport(supabase, collectionId, form);
+    case 'removePartnerReport':
+      return partners.removePartnerReport(supabase, collectionId, form);
     case 'addProducts':
       return actions.addProducts(supabase, collectionId, form);
     case 'updateProduct':

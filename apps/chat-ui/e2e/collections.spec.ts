@@ -265,6 +265,7 @@ test.describe('layout and accessibility', () => {
     ['plan', detail(C.autumn.id, '?tab=plan')],
     ['products', detail(C.autumn.id, '?tab=products')],
     ['costs', detail(C.autumn.id, '?tab=costs')],
+    ['partner sales', detail(C.autumn.id, '?tab=partners')],
   ];
   const drawers = (): [string, string][] => [
     ['new', '/collections?new=1'],
@@ -274,6 +275,9 @@ test.describe('layout and accessibility', () => {
     ['terms', detail(C.autumn.id, '?tab=plan&drawer=terms')],
     ['line', detail(C.autumn.id, '?tab=plan&drawer=line')],
     ['plan cost', detail(C.autumn.id, '?tab=plan&drawer=plancost')],
+    ['partner', detail(C.autumn.id, '?tab=partners&drawer=partner')],
+    ['partner stock', detail(C.autumn.id, '?tab=partners&drawer=stock')],
+    ['partner report', detail(C.autumn.id, '?tab=partners&drawer=report')],
   ];
 
   test('has no horizontal overflow, with a drawer open or not', async ({ page }) => {

@@ -2155,8 +2155,70 @@ async function main() {
       notes: null,
     }))
   );
+  // 6i. A consignment partner on Autumn Layers who reports running totals (4 then 7 sold of 10
+  // sent), and the rival's own, which must stay unseen.
+  const autumnProduct = products[0];
+  for (const [owner, collection, partnerName] of [
+    [entityId, colId('Autumn Layers'), 'Harbour Store'],
+    [rid, colId('Rival Drop'), 'Rival Stockist'],
+  ] as const) {
+    const mine = owner === entityId;
+    const item = mine
+      ? { product_id: autumnProduct.id, product_name: autumnProduct.name }
+      : { product_id: rivalProduct.id, product_name: 'Rival item' };
+    const partner = (await must(
+      'sales_partners',
+      supabase
+        .from('sales_partners')
+        .insert({
+          entity_id: owner,
+          name: partnerName,
+          report_style: 'running_total',
+          commission_pct: 25,
+        })
+        .select('id')
+        .single()
+    )) as { id: string };
+    const links = { entity_id: owner, collection_id: collection, partner_id: partner.id };
+    await must(
+      'collection_partner_stock',
+      supabase
+        .from('collection_partner_stock')
+        .insert({ ...links, ...item, kind: 'sent', moved_on: day(60), size: '', quantity: 10 })
+    );
+    for (const [ago, total] of [
+      [40, 4],
+      [10, 7],
+    ]) {
+      const report = (await must(
+        'collection_partner_reports',
+        supabase
+          .from('collection_partner_reports')
+          .insert({ ...links, period_end: day(ago), commission_pct: 25, currency: 'GBP' })
+          .select('id')
+          .single()
+      )) as { id: string };
+      await must(
+        'collection_partner_report_lines',
+        supabase
+          .from('collection_partner_report_lines')
+          .insert({ report_id: report.id, ...item, size: '', units: total, unit_price: 100 })
+      );
+    }
+  }
+
   const collections = {
     count: 3,
+    partner: {
+      name: 'Harbour Store',
+      productId: autumnProduct.id,
+      productName: autumnProduct.name,
+      sent: 10,
+      sold: 7,
+      remaining: 3,
+      // 7 sold at 100, less the 25% the partner keeps.
+      yours: '£525.00',
+    },
     active: 1,
     autumn: {
       name: 'Autumn Layers',
