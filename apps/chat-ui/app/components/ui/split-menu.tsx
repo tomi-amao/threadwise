@@ -11,10 +11,34 @@ export interface SplitMenuItem {
   onSelect: () => void;
 }
 
+/** The menu's widest, and the space it keeps from the edges of the screen (the page gutter). */
+const MENU_WIDTH = 288;
+const GUTTER = 16;
+const GAP = 8;
+
+/**
+ * Where the open menu goes, relative to the split button: right-aligned with it when it fits,
+ * otherwise slid along so it stays on screen (a button that wraps to the left of a phone screen
+ * would push a right-aligned menu off it), and above the button when there is no room below.
+ */
+function placeMenu(button: DOMRect, menuHeight: number): React.CSSProperties {
+  const vw = document.documentElement.clientWidth;
+  const vh = window.innerHeight;
+  const width = Math.min(MENU_WIDTH, vw - 2 * GUTTER);
+  const left = Math.max(GUTTER, Math.min(button.right - width, vw - GUTTER - width));
+  const below = vh - button.bottom - GAP;
+  const up = menuHeight > below && button.top - GAP > below;
+  return {
+    width,
+    left: left - button.left,
+    ...(up ? { bottom: '100%', marginBottom: GAP } : { top: '100%', marginTop: GAP }),
+  };
+}
+
 /**
  * A button with a menu of variations beside it: the main button does the usual thing, the caret
  * opens the less usual ones, each explained. Escape or a click elsewhere closes it, and focus
- * returns to the caret.
+ * returns to the caret. The menu is placed when it opens so it is always on screen.
  */
 export function SplitMenu({
   label,
@@ -38,7 +62,24 @@ export function SplitMenu({
   const [open, setOpen] = React.useState(false);
   const root = React.useRef<HTMLDivElement>(null);
   const caret = React.useRef<HTMLButtonElement>(null);
+  const menu = React.useRef<HTMLDivElement>(null);
   const menuId = React.useId();
+  // Null until measured: the menu renders hidden first, so it never flashes in the wrong place.
+  const [placement, setPlacement] = React.useState<React.CSSProperties | null>(null);
+
+  React.useLayoutEffect(() => {
+    if (!open) {
+      setPlacement(null);
+      return;
+    }
+    const place = () => {
+      const box = root.current?.getBoundingClientRect();
+      if (box && menu.current) setPlacement(placeMenu(box, menu.current.offsetHeight));
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -88,9 +129,11 @@ export function SplitMenu({
       </Button>
       {open && (
         <div
+          ref={menu}
           id={menuId}
           role="menu"
-          className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-border-strong bg-popover p-1.5 shadow-lg"
+          style={placement ?? { top: '100%', right: 0, visibility: 'hidden' }}
+          className="absolute z-50 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border-strong bg-popover p-1.5 shadow-lg"
         >
           {items.map(item => (
             <button

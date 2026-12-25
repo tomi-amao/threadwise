@@ -516,19 +516,26 @@ export function AssistantProvider({
 
   // ── feedback (stored on the thread, for evals) ───────────────────────────────────
   const current = threads.find(t => t.thread_id === threadId);
-  const [feedback, setFeedbackState] = useState<Record<string, Feedback>>({});
-  useEffect(() => {
+  // What was rated here, by conversation (null: taken back). It goes on top of what the thread
+  // list says, because a list asked for before the click can arrive after it.
+  const [rated, setRated] = useState<Record<string, Record<string, Feedback | null>>>({});
+  const feedback = useMemo(() => {
     const stored = (current?.metadata as { feedback?: Record<string, Feedback> } | undefined)
       ?.feedback;
-    setFeedbackState(stored ?? {});
-  }, [current]);
+    const merged: Record<string, Feedback> = { ...stored };
+    for (const [messageId, value] of Object.entries((threadId && rated[threadId]) || {})) {
+      if (value) merged[messageId] = value;
+      else delete merged[messageId];
+    }
+    return merged;
+  }, [current, rated, threadId]);
   const setFeedback = useCallback(
     (messageId: string, value: Feedback | null) => {
       if (!threadId) return;
       const next = { ...feedback };
       if (value) next[messageId] = value;
       else delete next[messageId];
-      setFeedbackState(next);
+      setRated(all => ({ ...all, [threadId]: { ...all[threadId], [messageId]: value } }));
       // Best effort: a lost thumbs-up is not worth an error in the conversation.
       void getClient()
         .threads.update(threadId, { metadata: { feedback: next } })

@@ -133,11 +133,10 @@ export function IntegrationsPage() {
   const [fetching, setFetching] = useState(false);
   const [slow, setSlow] = useState(false);
   // One request at a time: a server that is slow to answer must not get a new one every poll.
-  const inFlight = useRef(false);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const queued = useRef<Promise<void> | null>(null);
 
-  const fetchData = useCallback(async () => {
-    if (inFlight.current) return;
-    inFlight.current = true;
+  const load = useCallback(async () => {
     setFetching(true);
     const slowTimer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
     try {
@@ -150,17 +149,30 @@ export function IntegrationsPage() {
       );
     } finally {
       clearTimeout(slowTimer);
-      inFlight.current = false;
+      inFlight.current = null;
       setFetching(false);
       setSlow(false);
       setLoading(false);
     }
   }, [entity?.id]);
 
+  // The list as it is now. A request already out may have been answered before whatever just
+  // changed, so this waits for it and asks once more, however many callers are waiting.
+  const fetchData = useCallback((): Promise<void> => {
+    if (!inFlight.current) return (inFlight.current = load());
+    queued.current ??= inFlight.current.then(() => {
+      queued.current = null;
+      return (inFlight.current = load());
+    });
+    return queued.current;
+  }, [load]);
+
   useEffect(() => {
     fetchData();
-    // Poll for updates
-    const interval = setInterval(fetchData, POLL_MS);
+    // Poll for updates; a poll has nothing to add to a request already out.
+    const interval = setInterval(() => {
+      if (!inFlight.current) fetchData();
+    }, POLL_MS);
     return () => clearInterval(interval);
   }, [fetchData]);
 
@@ -324,23 +336,27 @@ export function IntegrationsPage() {
   };
 
   // Handle API key validation
+  // The toast of each source's last key check, so a new check replaces it.
+  const validateToasts = useRef(new Map<string, string | number>());
   const handleValidateApiKey = async (sourceId: string) => {
     setValidatingIds(prev => new Set([...prev, sourceId]));
-    toast.loading('Validating API key...', { id: `validate-${sourceId}` });
+    // Each check gets a toast of its own. One that is leaving still owns its id for a moment, and
+    // would take a new toast with the same id away with it, along with what that one had to say.
+    const previous = validateToasts.current.get(sourceId);
+    if (previous !== undefined) toast.dismiss(previous);
+    const toastId = toast.loading('Validating API key...');
+    validateToasts.current.set(sourceId, toastId);
 
     try {
       // No toast when the key works: the card's "Key works" chip says so. Only a problem gets one.
       const result = await validateApiKey(sourceId);
       await fetchData();
-      if (!result) toast.error('The key could not be checked', { id: `validate-${sourceId}` });
-      else if (result.status === 'valid') toast.dismiss(`validate-${sourceId}`);
-      else
-        toast.warning(`The key was not accepted: ${result.message}`, {
-          id: `validate-${sourceId}`,
-        });
+      if (!result) toast.error('The key could not be checked', { id: toastId });
+      else if (result.status === 'valid') toast.dismiss(toastId);
+      else toast.warning(`The key was not accepted: ${result.message}`, { id: toastId });
     } catch (error) {
       console.error('Failed to validate API key:', error);
-      toast.error('Failed to validate API key', { id: `validate-${sourceId}` });
+      toast.error('Failed to validate API key', { id: toastId });
     } finally {
       setValidatingIds(prev => {
         const next = new Set(prev);

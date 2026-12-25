@@ -467,6 +467,55 @@ test.describe('assistant', () => {
       .toBe(true);
   });
 
+  test('a rating given while the conversation list reloads is kept', async ({ page }) => {
+    const agent = await mockAgent(page, PLANS);
+    await page.goto('/dashboard');
+    await openPanel(page);
+    // The reload after the answer is held, then answered with the list as it was before the
+    // rating: what a slow server sends when the click beats it.
+    let release = () => {};
+    const released = new Promise<void>(resolve => (release = resolve));
+    await page.route('**/threads/search', async route => {
+      if (route.request().method() === 'OPTIONS' || agent.runs().length === 0)
+        return route.fallback();
+      const before = [...agent.threads.values()].map(t => ({
+        thread_id: t.thread_id,
+        created_at: t.created_at,
+        updated_at: t.updated_at,
+        metadata: {},
+        status: 'idle',
+        values: {},
+        interrupts: {},
+      }));
+      await released;
+      await route.fulfill({
+        headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' },
+        body: JSON.stringify(before),
+      });
+    });
+    const reloading = page.waitForRequest(
+      r => r.url().endsWith('/threads/search') && r.method() === 'POST'
+    );
+    await ask(page, PROFIT);
+    const good = panel(page).getByRole('button', { name: 'Good answer' });
+    await reloading;
+    await good.click();
+    await expect(good).toHaveAttribute('aria-pressed', 'true');
+
+    const reloaded = page.waitForResponse(
+      r => r.url().endsWith('/threads/search') && r.request().method() === 'POST'
+    );
+    release();
+    await (await reloaded).finished();
+    // Give the page time to take the list in: the rating must outlast it, not just precede it.
+    await page.waitForTimeout(500);
+    await expect(good).toHaveAttribute('aria-pressed', 'true');
+
+    // And it can still be taken back.
+    await good.click();
+    await expect(good).toHaveAttribute('aria-pressed', 'false');
+  });
+
   test('the panel can be resized from the keyboard, and keeps its width', async ({ page }) => {
     test.skip(page.viewportSize()!.width < 768, 'a phone shows the panel full width');
     await mockAgent(page, PLANS);

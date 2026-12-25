@@ -340,6 +340,89 @@ test.describe('integrations', () => {
     ).toBeVisible();
   });
 
+  test('a refused key says so even straight after a check that worked', async ({ page }) => {
+    await mockAgent(page);
+    let checks = 0;
+    await page.route(
+      url => url.port !== '5180' && url.pathname.endsWith('/validate'),
+      route => {
+        if (route.request().method() === 'OPTIONS')
+          return route.fulfill({ status: 204, headers: CORS });
+        checks += 1;
+        return route.fulfill({
+          headers: { ...CORS, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            source_id: 'src-shop',
+            status: checks === 1 ? 'valid' : 'invalid',
+            message: checks === 1 ? 'ok' : 'Shopify said 401',
+            provider: 'shopify',
+          }),
+        });
+      }
+    );
+    await page.goto('/integrations');
+    const shop = await openApp(page, 'Shopify');
+    const check = shop.getByRole('button', { name: 'Check the Shopify connection' });
+    // Click again just after the first check is done, while its toast is still leaving (it takes
+    // 200 ms): too quick for a click from out here to be sure of.
+    await check.evaluate((button: HTMLButtonElement) => {
+      const again = new MutationObserver(() => {
+        if (button.disabled) return;
+        again.disconnect();
+        setTimeout(() => button.click(), 120);
+      });
+      button.click();
+      setTimeout(() => again.observe(button, { attributes: true, attributeFilter: ['disabled'] }));
+    });
+    await expect.poll(() => checks).toBe(2);
+    await expect(
+      page
+        .locator('[data-sonner-toast]')
+        .filter({ hasText: 'The key was not accepted: Shopify said 401' })
+    ).toBeVisible();
+  });
+
+  test('an action refreshes the list even when a poll is already out', async ({ page }) => {
+    const agent = await mockAgent(page);
+    let hold = false;
+    let held = 0;
+    let release = () => {};
+    const released = new Promise<void>(resolve => (release = resolve));
+    await page.route(
+      url => url.port !== '5180' && url.pathname === '/integrations/summary',
+      async route => {
+        if (!hold || route.request().method() === 'OPTIONS') return route.fallback();
+        hold = false;
+        held += 1;
+        await released;
+        // The list as it was when the poll was asked, before the key was refused.
+        await route.fulfill({
+          headers: { ...CORS, 'content-type': 'application/json' },
+          body: JSON.stringify(SOURCES),
+        });
+      }
+    );
+    await page.clock.install();
+    await page.goto('/integrations');
+    const shop = await openApp(page, 'Shopify');
+    hold = true;
+    await page.clock.runFor(16_000);
+    await expect.poll(() => held).toBe(1);
+
+    agent.setSources(
+      SOURCES.map(s =>
+        s.id === 'src-shop'
+          ? { ...s, api_key_status: 'invalid' as const, api_key_error: 'Shopify said 401' }
+          : s
+      )
+    );
+    await shop.getByRole('button', { name: 'Check the Shopify connection' }).click();
+    await expect.poll(() => agent.calls.filter(c => c.path.endsWith('/validate')).length).toBe(1);
+    release();
+    // Sooner than the next poll, 15 seconds on.
+    await expect(shop.getByText('API key issue')).toBeVisible({ timeout: 5_000 });
+  });
+
   test('a sync can be run, with a full resync one menu away', async ({ page }) => {
     const agent = await mockAgent(page);
     await page.goto('/integrations');
@@ -356,6 +439,40 @@ test.describe('integrations', () => {
     await expect
       .poll(() => agent.calls.filter(c => c.path.endsWith('/sync')).length)
       .toBeGreaterThanOrEqual(2);
+  });
+
+  test('the sync and load menus open fully on screen, at every width', async ({ page }) => {
+    await mockAgent(page);
+    await page.goto('/integrations');
+    const shop = await openApp(page, 'Shopify');
+    const viewport = page.viewportSize()!;
+
+    for (const label of ['sync all data', 'load data']) {
+      const caret = shop.getByRole('button', { name: `More ways to ${label}` });
+      await caret.scrollIntoViewIfNeeded();
+      await caret.click();
+      const menu = page.getByRole('menu');
+      await expect(menu).toBeVisible();
+      // Placed once measured; wait for it to settle before reading where it is.
+      await expect(menu).toHaveCSS('visibility', 'visible');
+      const box = (await menu.boundingBox())!;
+      // The drawer scrolls, and clips what sticks out of it: the menu must be inside it too.
+      // Measured now, once its slide-in has finished.
+      const drawer = (await page.getByRole('dialog').boundingBox())!;
+      expect(box.x, `${label}: left edge`).toBeGreaterThanOrEqual(Math.max(0, drawer.x));
+      expect(box.x + box.width, `${label}: right edge`).toBeLessThanOrEqual(
+        Math.min(viewport.width, drawer.x + drawer.width) + 0.5
+      );
+      expect(box.y, `${label}: top edge`).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height, `${label}: bottom edge`).toBeLessThanOrEqual(
+        viewport.height + 0.5
+      );
+      // Every choice can be tapped where it is.
+      for (const item of await menu.getByRole('menuitem').all())
+        await expect(item).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+    }
   });
 
   test('the menu closes with Escape, and the app stays open', async ({ page }) => {
