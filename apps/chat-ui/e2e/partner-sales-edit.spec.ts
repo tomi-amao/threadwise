@@ -133,3 +133,36 @@ test.describe('partner reports from a message', () => {
     await expect(drawer(page).getByRole('alert')).toContainText('enter the price');
   });
 });
+
+test.describe('partner payments', () => {
+  test('a payment is linked, lowers what is owed, and can be unlinked', async ({ page }) => {
+    await page.goto(at());
+    const balance = card(page, P.name).getByTestId('partner-balance');
+    await expect(balance).toContainText(`Paid ${P.paid}`);
+    await expect(balance).toContainText(`${P.owed} still owed`);
+
+    await card(page, P.name).getByRole('button', { name: 'Link a payment' }).click();
+    const d = drawer(page);
+    // The newest money in: the seeded link is one of these, so take another.
+    await d.getByRole('list', { name: 'Money received' }).getByRole('radio').nth(1).check();
+    await d.getByLabel(/^Paid off/).fill('100');
+    await d.getByRole('button', { name: 'Link payment' }).click();
+    await expect(d).toBeHidden();
+    await expect(balance).toContainText('£225.00 still owed');
+
+    await card(page, P.name)
+      .getByRole('button', { name: /^Unlink £100\.00/ })
+      .click();
+    await drawer(page).getByRole('button', { name: 'Delete' }).click();
+    await expect(balance).toContainText(`${P.owed} still owed`);
+  });
+
+  test('more than the payment was cannot be linked', async ({ page }) => {
+    await page.goto(at(`&drawer=payment&item=${P.id}`));
+    const d = drawer(page);
+    await d.getByRole('list', { name: 'Money received' }).getByRole('radio').nth(1).check();
+    await d.getByLabel(/^Paid off/).fill('99999999');
+    await d.getByRole('button', { name: 'Link payment' }).click();
+    await expect(d.getByRole('alert')).toContainText('more than is left');
+  });
+});

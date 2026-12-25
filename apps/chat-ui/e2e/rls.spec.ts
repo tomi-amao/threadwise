@@ -44,6 +44,7 @@ const TABLES: [table: string, owned: () => number][] = [
   ['collection_partner_reports', () => 2],
   ['collection_partner_report_lines', () => 2],
   ['collection_partner_sales', () => 2],
+  ['collection_partner_payments', () => 1],
   ['notifications', () => seed.notifications.total],
   ['journal_generation_runs', () => seed.generationRuns.count],
 ];
@@ -69,6 +70,7 @@ test.describe('without signing in', () => {
       'collection_partner_reports',
       'collection_partner_report_lines',
       'collection_partner_sales',
+      'collection_partner_payments',
       'transaction_attachments',
       'invoice_payments',
       'inventory_gl_reconciliation',

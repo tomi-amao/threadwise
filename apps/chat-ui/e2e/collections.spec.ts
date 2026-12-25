@@ -258,6 +258,16 @@ test.describe('one collection', () => {
   });
 });
 
+test.describe('partner sales on the overview', () => {
+  test('are shown apart from online sales, with what is owed', async ({ page }) => {
+    await page.goto(detail(C.autumn.id));
+    const panel = page.getByTestId('collection-partners');
+    await expect(panel).toContainText(C.partner.name);
+    await expect(panel).toContainText(`${C.partner.sold} sold`);
+    await expect(panel).toContainText(`${C.partner.owed} owed to you`);
+  });
+});
+
 test.describe('layout and accessibility', () => {
   const pages = (): [string, string][] => [
     ['list', '/collections'],
@@ -278,6 +288,7 @@ test.describe('layout and accessibility', () => {
     ['partner', detail(C.autumn.id, '?tab=partners&drawer=partner')],
     ['partner stock', detail(C.autumn.id, '?tab=partners&drawer=stock')],
     ['partner report', detail(C.autumn.id, '?tab=partners&drawer=report')],
+    ['partner payment', detail(C.autumn.id, `?tab=partners&drawer=payment&item=${C.partner.id}`)],
   ];
 
   test('has no horizontal overflow, with a drawer open or not', async ({ page }) => {

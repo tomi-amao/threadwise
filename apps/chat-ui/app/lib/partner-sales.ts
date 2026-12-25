@@ -76,11 +76,34 @@ export interface ReportDraft {
   }[];
 }
 
+/** A bank payment from a partner, as far as it counts for this collection. */
+export interface PartnerPayment {
+  id: string;
+  partnerId: string;
+  paidOn: string;
+  description: string;
+  /** In the partner's currency. */
+  amount: number;
+}
+
+/** A money-in transaction that could be linked as a partner's payment. */
+export interface PaymentChoice {
+  id: string;
+  description: string;
+  paidOn: string;
+  amount: number;
+  currency: string;
+  /** How much of it partner payments already count. */
+  linked: number;
+}
+
 export interface PartnerSalesData {
   partners: SalesPartner[];
   stock: PartnerStockMove[];
   /** Newest first. */
   reports: PartnerReport[];
+  /** Newest first. */
+  payments: PartnerPayment[];
 }
 
 /** One product and size held by one partner. */
@@ -103,6 +126,9 @@ export interface PartnerSummary {
   remaining: number;
   /** Money by currency: a report keeps the currency it was entered in. */
   money: { currency: string; gross: number; yours: number }[];
+  /** In the partner's currency: what they have paid, and your share less that. */
+  paid: number;
+  owed: number;
 }
 
 export const itemKey = (productName: string, size: string) =>
@@ -115,7 +141,8 @@ export function summarisePartners(data: PartnerSalesData): PartnerSummary[] {
   return data.partners.flatMap(partner => {
     const stock = data.stock.filter(m => m.partnerId === partner.id);
     const reports = data.reports.filter(r => r.partnerId === partner.id);
-    if (stock.length === 0 && reports.length === 0) return [];
+    const payments = data.payments.filter(p => p.partnerId === partner.id);
+    if (stock.length === 0 && reports.length === 0 && payments.length === 0) return [];
 
     const rows = new Map<string, HoldingRow>();
     const row = (productName: string, size: string) => {
@@ -159,6 +186,10 @@ export function summarisePartners(data: PartnerSalesData): PartnerSummary[] {
         sold: sum('sold'),
         remaining: sum('remaining'),
         money: [...money.values()],
+        paid: cents(payments.reduce((t, p) => t + p.amount, 0)),
+        owed: cents(
+          (money.get(partner.currency)?.yours ?? 0) - payments.reduce((t, p) => t + p.amount, 0)
+        ),
       },
     ];
   });

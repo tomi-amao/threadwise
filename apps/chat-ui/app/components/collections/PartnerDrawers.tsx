@@ -1,6 +1,7 @@
 /** The partner sales drawers: a partner and their terms, stock moved, and a sales report. */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useFetcher } from 'react-router';
 import { Plus, Trash } from 'phosphor-react';
 import { Button } from '~/components/ui/button';
 import { Drawer } from '~/components/ui/drawer';
@@ -12,9 +13,12 @@ import type { ProductOption } from '~/lib/api/collections.server';
 import {
   REPORT_STYLES,
   itemKey,
+  summarisePartners,
   type PartnerSalesData,
+  type PaymentChoice,
   type SalesPartner,
 } from '~/lib/partner-sales';
+import { money, shortDate } from './model';
 import { useCollectionAction } from './use-collection-action';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -557,6 +561,145 @@ function ReportForm({
       <ActionError error={unsized ?? action.error} />
       <Button disabled={action.busy || reading.busy} onClick={add}>
         {action.busy ? 'Saving…' : 'Add report'}
+      </Button>
+    </>
+  );
+}
+
+// ─── Linking a payment ────────────────────────────────────────────────
+
+export function PartnerPaymentDrawer({
+  data,
+  partnerId,
+  open,
+  onClose,
+}: {
+  data: PartnerSalesData;
+  partnerId: string | null;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const partner = data.partners.find(p => p.id === partnerId) ?? null;
+  return (
+    <Drawer
+      open={open && !!partner}
+      onOpenChange={o => !o && onClose()}
+      eyebrow={partner ? `Payment from ${partner.name}` : 'Payment'}
+      title="Link a bank payment."
+      description="Search money received and link it as a partner's payment"
+    >
+      {open && partner && <PaymentForm data={data} partner={partner} onDone={onClose} />}
+    </Drawer>
+  );
+}
+
+function PaymentForm({
+  data,
+  partner,
+  onDone,
+}: {
+  data: PartnerSalesData;
+  partner: SalesPartner;
+  onDone: () => void;
+}) {
+  const search = useFetcher<{ payments: PaymentChoice[] }>();
+  const [query, setQuery] = useState('');
+  const [picked, setPicked] = useState<PaymentChoice | null>(null);
+  const [amount, setAmount] = useState('');
+  const action = useCollectionAction(onDone);
+  const owed = summarisePartners(data).find(s => s.partner.id === partner.id)?.owed ?? 0;
+
+  useEffect(() => {
+    const url = `/api/collections/transactions?received=1&q=${encodeURIComponent(query.trim())}`;
+    const timer = setTimeout(() => search.load(url), query ? 300 : 0);
+    return () => clearTimeout(timer);
+    // `search` is a fresh object each render; the query is what should trigger a search.
+  }, [query]);
+
+  const pick = (choice: PaymentChoice) => {
+    setPicked(choice);
+    // In their currency, offer what is owed or what is left of the payment, whichever is less.
+    // In another, only the user knows what it paid off.
+    const left = choice.amount - choice.linked;
+    const offer = choice.currency === partner.currency ? Math.min(left, owed > 0 ? owed : left) : 0;
+    setAmount(offer > 0 ? offer.toFixed(2) : '');
+  };
+
+  const choices = search.data?.payments ?? [];
+
+  return (
+    <>
+      <p className="text-[15px] text-text-2">
+        {owed > 0 ? `${money(owed, partner.currency, 2)} is still owed.` : 'Nothing is owed yet.'}
+      </p>
+      <Input
+        type="search"
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        placeholder="Payer, reference or amount"
+        aria-label="Search money received"
+        className="rounded-full"
+      />
+      {choices.length === 0 ? (
+        <p className="text-[15px] text-text-2">
+          {search.data ? 'No money received matches that.' : 'Searching…'}
+        </p>
+      ) : (
+        <ul className="divide-y rounded-xl border" aria-label="Money received">
+          {choices.map(c => (
+            <li key={c.id}>
+              <label className="flex cursor-pointer items-center gap-3 px-3.5 py-2.5 hover:bg-accent">
+                <input
+                  type="radio"
+                  name="payment"
+                  checked={picked?.id === c.id}
+                  onChange={() => pick(c)}
+                  className="size-4 accent-[var(--primary)]"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px]">{c.description}</span>
+                  <span className="block font-mono text-xs text-text-2">
+                    {shortDate(c.paidOn)}
+                    {c.linked > 0
+                      ? ` · ${money(c.linked, partner.currency, 2)} already linked`
+                      : ''}
+                  </span>
+                </span>
+                <span className="shrink-0 tabular-nums text-[15px]">
+                  {money(c.amount, c.currency, 2)}
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Field
+        label={`Paid off (${partner.currency})`}
+        hint="Less than the whole payment if it covers other things too."
+      >
+        <Input
+          type="number"
+          min={0}
+          step="0.01"
+          inputMode="decimal"
+          value={amount}
+          onChange={e => setAmount(e.target.value)}
+        />
+      </Field>
+      <ActionError error={action.error} />
+      <Button
+        disabled={action.busy || !picked}
+        onClick={() =>
+          picked &&
+          action.submit({
+            intent: 'addPartnerPayment',
+            partnerId: partner.id,
+            transactionId: picked.id,
+            amount,
+          })
+        }
+      >
+        {action.busy ? 'Linking…' : 'Link payment'}
       </Button>
     </>
   );

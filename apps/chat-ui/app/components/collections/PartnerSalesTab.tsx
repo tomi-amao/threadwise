@@ -30,11 +30,13 @@ export function PartnerSalesTab({
   onAddPartner,
   onEditPartner,
   onStock,
+  onPayment,
 }: {
   data: PartnerSalesData;
   onAddPartner: () => void;
   onEditPartner: (id: string) => void;
   onStock: () => void;
+  onPayment: (partnerId: string) => void;
 }) {
   const [removal, setRemoval] = useState<Removal | null>(null);
   const remove = useCollectionAction(() => setRemoval(null));
@@ -76,6 +78,7 @@ export function PartnerSalesTab({
           data={data}
           onEdit={() => onEditPartner(s.partner.id)}
           onRemove={setRemoval}
+          onPayment={() => onPayment(s.partner.id)}
         />
       ))}
 
@@ -113,16 +116,19 @@ function PartnerCard({
   data,
   onEdit,
   onRemove,
+  onPayment,
 }: {
   summary: PartnerSummary;
   data: PartnerSalesData;
   onEdit: () => void;
   onRemove: (removal: Removal) => void;
+  onPayment: () => void;
 }) {
   const { partner, holdings } = summary;
   const reports = data.reports.filter(r => r.partnerId === partner.id);
   const stock = data.stock.filter(m => m.partnerId === partner.id);
   const running = partner.reportStyle === 'running_total';
+  const payments = data.payments.filter(p => p.partnerId === partner.id);
   const amounts = (key: 'gross' | 'yours') =>
     summary.money.map(m => money(m[key], m.currency, 2)).join(' + ') ||
     money(0, partner.currency, 2);
@@ -255,6 +261,50 @@ function PartnerCard({
           </ul>
         </div>
       )}
+
+      <div className="px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-[15px]" data-testid="partner-balance">
+            Paid {money(summary.paid, partner.currency, 2)} ·{' '}
+            <span className="font-semibold">
+              {summary.owed < 0
+                ? `${money(-summary.owed, partner.currency, 2)} more than your share`
+                : `${money(summary.owed, partner.currency, 2)} still owed`}
+            </span>
+          </p>
+          <Button variant="outline" size="sm" onClick={onPayment}>
+            Link a payment
+          </Button>
+        </div>
+        {payments.length > 0 && (
+          <ul className="mt-2 divide-y">
+            {payments.map(p => {
+              const what = `${money(p.amount, partner.currency, 2)} from ${p.description}`;
+              return (
+                <li key={p.id} className="flex items-center gap-3 py-1 text-[14px]">
+                  <span className="min-w-0 flex-1">
+                    {shortDate(p.paidOn)} · {what}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Unlink ${what}`}
+                    className={cn(iconButton, 'hover:text-destructive')}
+                    onClick={() =>
+                      onRemove({
+                        title: 'Unlink this payment?',
+                        description: `${what} no longer counts as paid. The bank transaction itself is untouched.`,
+                        fields: { intent: 'removePartnerPayment', paymentId: p.id },
+                      })
+                    }
+                  >
+                    <Trash size={16} weight="light" aria-hidden />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
 
       {stock.length > 0 && (
         <details className="px-5 py-4">

@@ -151,6 +151,7 @@ export interface SeedManifest {
     rivalId: string;
     /** The consignment partner on Autumn Layers. */
     partner: {
+      id: string;
       name: string;
       productId: string;
       productName: string;
@@ -158,6 +159,8 @@ export interface SeedManifest {
       sold: number;
       remaining: number;
       yours: string;
+      paid: string;
+      owed: string;
     };
   };
   /** A second business (and its user) that the first must never see. */

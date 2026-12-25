@@ -2158,6 +2158,7 @@ async function main() {
   // 6i. A consignment partner on Autumn Layers who reports running totals (4 then 7 sold of 10
   // sent), and the rival's own, which must stay unseen.
   const autumnProduct = products[0];
+  const partnerIds: string[] = [];
   for (const [owner, collection, partnerName] of [
     [entityId, colId('Autumn Layers'), 'Harbour Store'],
     [rid, colId('Rival Drop'), 'Rival Stockist'],
@@ -2179,12 +2180,34 @@ async function main() {
         .select('id')
         .single()
     )) as { id: string };
+    partnerIds.push(partner.id);
     const links = { entity_id: owner, collection_id: collection, partner_id: partner.id };
     await must(
       'collection_partner_stock',
       supabase
         .from('collection_partner_stock')
         .insert({ ...links, ...item, kind: 'sent', moved_on: day(60), size: '', quantity: 10 })
+    );
+    // One part payment of £200, from the newest money received that covers it.
+    const received = (await must(
+      'partner payment transaction',
+      supabase
+        .from('financial_transactions')
+        .select('id')
+        .eq('entity_id', owner)
+        .eq('direction', 'in')
+        .eq('currency_code', 'GBP')
+        .gte('amount', 200)
+        .is('excluded_reason', null)
+        .order('occurred_at', { ascending: false })
+        .limit(1)
+        .single()
+    )) as { id: string };
+    await must(
+      'collection_partner_payments',
+      supabase
+        .from('collection_partner_payments')
+        .insert({ ...links, financial_transaction_id: received.id, amount: 200 })
     );
     for (const [ago, total] of [
       [40, 4],
@@ -2210,6 +2233,7 @@ async function main() {
   const collections = {
     count: 3,
     partner: {
+      id: partnerIds[0],
       name: 'Harbour Store',
       productId: autumnProduct.id,
       productName: autumnProduct.name,
@@ -2218,6 +2242,8 @@ async function main() {
       remaining: 3,
       // 7 sold at 100, less the 25% the partner keeps.
       yours: '£525.00',
+      paid: '£200.00',
+      owed: '£325.00',
     },
     active: 1,
     autumn: {

@@ -40,6 +40,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     'savePartner',
     'addPartnerStock',
     'readPartnerReport',
+    'addPartnerPayment',
   ]);
   const intent = String(form.get('intent') ?? '');
   const entity = needsEntity.has(intent) ? await getUserEntity(request) : null;
@@ -56,6 +57,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return partners.addPartnerStock(supabase, entity!.id, collectionId, form);
     case 'removePartnerStock':
       return partners.removePartnerStock(supabase, collectionId, form);
+    case 'addPartnerPayment':
+      return partners.addPartnerPayment(supabase, entity!.id, collectionId, form);
+    case 'removePartnerPayment':
+      return partners.removePartnerPayment(supabase, collectionId, form);
     case 'readPartnerReport':
       return partners.readPartnerReport(
         supabase,

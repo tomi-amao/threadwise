@@ -11,6 +11,7 @@ import {
   itemKey,
   type PartnerReport,
   type PartnerSalesData,
+  type PaymentChoice,
   type ReportDraft,
   type ReportStyle,
 } from '~/lib/partner-sales';
@@ -49,6 +50,17 @@ interface DbReport {
   source_name: string | null;
 }
 
+interface DbPayment {
+  id: string;
+  partner_id: string;
+  amount: number | string;
+  financial_transactions: {
+    occurred_at: string;
+    description: string | null;
+    counterparty_name: string | null;
+  } | null;
+}
+
 interface DbSale {
   line_id: string;
   report_id: string;
@@ -66,7 +78,7 @@ export async function getPartnerSales(
   supabase: SupabaseClient,
   collectionId: string
 ): Promise<PartnerSalesData> {
-  const [partners, stock, reports, sales] = await Promise.all([
+  const [partners, stock, reports, sales, payments] = await Promise.all([
     fetchAllRows<DbPartner>('partners', (from, to) =>
       supabase
         .from('sales_partners')
@@ -107,6 +119,17 @@ export async function getPartnerSales(
         .order('product_name')
         .order('size')
         .order('line_id')
+        .range(from, to)
+    ),
+    fetchAllRows<DbPayment>('partner payments', (from, to) =>
+      supabase
+        .from('collection_partner_payments')
+        .select(
+          'id, partner_id, amount, financial_transactions(occurred_at, description, counterparty_name)'
+        )
+        .eq('collection_id', collectionId)
+        .order('created_at', { ascending: false })
+        .order('id')
         .range(from, to)
     ),
   ]);
@@ -157,6 +180,18 @@ export async function getPartnerSales(
       sourceName: r.source_name,
       lines: byReport.get(r.id) ?? [],
     })),
+    payments: payments
+      .map(p => ({
+        id: p.id,
+        partnerId: p.partner_id,
+        paidOn: p.financial_transactions?.occurred_at.slice(0, 10) ?? '',
+        description:
+          p.financial_transactions?.counterparty_name ||
+          p.financial_transactions?.description ||
+          'Bank payment',
+        amount: Number(p.amount),
+      }))
+      .sort((a, b) => b.paidOn.localeCompare(a.paidOn)),
   };
 }
 
@@ -193,7 +228,9 @@ export async function savePartner(
   if (error) {
     if (error.code === '23505') return fail('You already have a partner with that name.');
     if (error.message.includes('partner_terms_locked'))
-      return fail('How they report and their currency are fixed once they have a report.');
+      return fail(
+        'How they report is fixed once they have a report, and their currency once they have a report or payment.'
+      );
     return fail(error.message);
   }
   if (!data) return fail('That partner was not found.');
@@ -475,7 +512,7 @@ export async function readPartnerReport(
 
 async function removeFrom(
   supabase: SupabaseClient,
-  table: 'collection_partner_reports' | 'collection_partner_stock',
+  table: 'collection_partner_reports' | 'collection_partner_stock' | 'collection_partner_payments',
   collectionId: string,
   id: string,
   message: string
@@ -519,3 +556,96 @@ export const removePartnerStock = (
     text(form, 'moveId'),
     'Entry removed'
   );
+
+export const removePartnerPayment = (
+  supabase: SupabaseClient,
+  collectionId: string,
+  form: FormData
+) =>
+  removeFrom(
+    supabase,
+    'collection_partner_payments',
+    collectionId,
+    text(form, 'paymentId'),
+    'Payment unlinked'
+  );
+
+// ─── Linking a payment ────────────────────────────────────────────────
+
+/** Money in that could be a partner's payment, newest first, found by payer, text or amount. */
+export async function searchPartnerPayments(
+  supabase: SupabaseClient,
+  query: string
+): Promise<PaymentChoice[]> {
+  let q = supabase
+    .from('financial_transactions')
+    .select('id, description, counterparty_name, amount, currency_code, occurred_at')
+    .eq('direction', 'in')
+    .is('excluded_reason', null)
+    .order('occurred_at', { ascending: false })
+    .limit(25);
+  const term = query.trim().replace(/[%,()]/g, ' ');
+  if (term) {
+    const asNumber = Number(term.replace(/[£$€]/g, ''));
+    const matches = `description.ilike.%${term}%,counterparty_name.ilike.%${term}%`;
+    q = q.or(
+      Number.isFinite(asNumber) && /\d/.test(term) ? `amount.eq.${asNumber},${matches}` : matches
+    );
+  }
+  const { data, error } = await q;
+  if (error) throw new Error(`Failed to search transactions: ${error.message}`);
+  const rows = data ?? [];
+
+  const { data: links } = await supabase
+    .from('collection_partner_payments')
+    .select('financial_transaction_id, amount')
+    .in(
+      'financial_transaction_id',
+      rows.map(r => r.id)
+    );
+  const linked = new Map<string, number>();
+  for (const l of links ?? []) {
+    const id = l.financial_transaction_id as string;
+    linked.set(id, (linked.get(id) ?? 0) + Number(l.amount));
+  }
+
+  return rows.map(r => ({
+    id: r.id as string,
+    description: (r.counterparty_name || r.description || 'Transaction') as string,
+    paidOn: String(r.occurred_at).slice(0, 10),
+    amount: Number(r.amount),
+    currency: String(r.currency_code).trim(),
+    linked: linked.get(r.id as string) ?? 0,
+  }));
+}
+
+export async function addPartnerPayment(
+  supabase: SupabaseClient,
+  entityId: string,
+  collectionId: string,
+  form: FormData
+): Promise<CollectionActionResult> {
+  const partnerId = text(form, 'partnerId');
+  if (!partnerId) return fail('Choose a partner.');
+  const transactionId = text(form, 'transactionId');
+  if (!transactionId) return fail('Choose the payment.');
+  const amount = Number(text(form, 'amount') || NaN);
+  if (!Number.isFinite(amount) || amount <= 0) return fail('Enter how much of it they paid.');
+
+  const { error } = await supabase.from('collection_partner_payments').insert({
+    entity_id: entityId,
+    collection_id: collectionId,
+    partner_id: partnerId,
+    financial_transaction_id: transactionId,
+    amount,
+  });
+  if (error) {
+    if (error.code === '23505') return fail('That payment is already linked here.');
+    if (error.message.includes('partner_payment_over_transaction'))
+      return fail('That is more than is left of the payment.');
+    if (error.message.includes('partner_payment_not_money_in'))
+      return fail('Only money received can be linked.');
+    return fail(error.message);
+  }
+  return ok('Payment linked');
+}
