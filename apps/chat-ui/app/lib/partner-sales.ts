@@ -50,7 +50,30 @@ export interface PartnerReport {
   commissionPct: number;
   currency: string;
   notes: string | null;
+  /** The name of the message or file it was read from, when one was kept. */
+  sourceName: string | null;
   lines: PartnerReportLine[];
+}
+
+/** The largest file a report can be read from: what the app's server accepts. */
+export const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+
+/** What the agent read from a message or file, for the user to check. */
+export interface ReportDraft {
+  periodStart: string | null;
+  periodEnd: string | null;
+  warnings: string[];
+  lines: {
+    productId: string | null;
+    size: string;
+    /** The product has sizes and the report's could not be matched. */
+    needsSize: boolean;
+    units: number | null;
+    unitPrice: number | null;
+    /** The words the line was read from. */
+    source: string;
+    problems: string[];
+  }[];
 }
 
 export interface PartnerSalesData {

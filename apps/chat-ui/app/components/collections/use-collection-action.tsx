@@ -7,6 +7,7 @@ import { useEffect, useRef } from 'react';
 import { useFetcher } from 'react-router';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
+import type { ReportDraft } from '~/lib/partner-sales';
 import {
   Dialog,
   DialogContent,
@@ -16,7 +17,13 @@ import {
   DialogTitle,
 } from '~/components/ui/dialog';
 
-export type ActionResult = { ok: boolean; message?: string; error?: string; id?: string };
+export type ActionResult = {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  id?: string;
+  draft?: ReportDraft;
+};
 
 export function useCollectionAction(onDone?: (result: ActionResult) => void) {
   const fetcher = useFetcher<ActionResult>();
@@ -37,10 +44,15 @@ export function useCollectionAction(onDone?: (result: ActionResult) => void) {
   return {
     busy: fetcher.state !== 'idle',
     error: fetcher.data && !fetcher.data.ok ? (fetcher.data.error ?? 'That did not work') : null,
-    submit: (fields: Record<string, string>) => {
+    /** A File value sends the whole form as multipart. */
+    submit: (fields: Record<string, string | File>) => {
       const form = new FormData();
       for (const [key, value] of Object.entries(fields)) form.set(key, value);
-      fetcher.submit(form, { method: 'POST' });
+      const files = Object.values(fields).some(v => typeof v !== 'string');
+      fetcher.submit(form, {
+        method: 'POST',
+        ...(files ? { encType: 'multipart/form-data' as const } : {}),
+      });
     },
   };
 }

@@ -19,11 +19,12 @@ import {
   sizesTotal,
   type PlanSizeQuantity,
 } from '~/lib/collection-plans';
+import type { ReportDraft } from '~/lib/partner-sales';
 import { COLLECTION_STATUSES, countedInCollections, inferCostTypes } from './collections.server';
 import { fetchFxRate } from './collection-plans.server';
 
 export type CollectionActionResult =
-  { ok: true; message: string; id?: string } | { ok: false; error: string };
+  { ok: true; message: string; id?: string; draft?: ReportDraft } | { ok: false; error: string };
 
 const fail = (error: string): CollectionActionResult => ({ ok: false, error });
 const ok = (message: string, id?: string): CollectionActionResult => ({ ok: true, message, id });

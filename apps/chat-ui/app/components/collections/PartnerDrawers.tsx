@@ -130,6 +130,10 @@ interface Row {
   size: string;
   count: string;
   price: string;
+  /** For a line read from a message or file: the words, and what is wrong with it. */
+  source?: string;
+  problems?: string[];
+  needsSize?: boolean;
 }
 
 const blank = (key: number): Row => ({ key, productId: '', size: '', count: '', price: '' });
@@ -138,6 +142,8 @@ function useRows() {
   const [rows, setRows] = useState<Row[]>([blank(0)]);
   return {
     rows,
+    replace: (next: Omit<Row, 'key'>[]) =>
+      setRows(next.length ? next.map((row, key) => ({ ...row, key })) : [blank(0)]),
     add: () => setRows(r => [...r, blank(r[r.length - 1].key + 1)]),
     remove: (key: number) => setRows(r => r.filter(x => x.key !== key)),
     update: (key: number, patch: Partial<Row>) =>
@@ -170,6 +176,7 @@ function ProductRows({
     state.update(row.key, {
       productId,
       size,
+      needsSize: false,
       ...(row.price === '' && known != null ? { price: String(known) } : {}),
     });
   };
@@ -182,6 +189,16 @@ function ProductRows({
         return (
           <fieldset key={row.key} className="space-y-3 rounded-xl border p-3.5">
             <legend className="eyebrow px-1">Line {n}</legend>
+            {row.source && (
+              <p className="text-[13px] text-text-2">
+                “{row.source}”
+                {row.problems?.map(problem => (
+                  <span key={problem} className="block text-destructive">
+                    {problem}
+                  </span>
+                ))}
+              </p>
+            )}
             <div className="flex items-center gap-2">
               <NativeSelect
                 aria-label={`Product, line ${n}`}
@@ -218,7 +235,7 @@ function ProductRows({
                     value={row.size}
                     onChange={e => fill(row, row.productId, e.target.value)}
                   >
-                    <option value="">None</option>
+                    <option value="">{row.needsSize ? 'Choose a size' : 'None'}</option>
                     {sizes.map(s => (
                       <option key={s} value={s}>
                         {s}
@@ -417,6 +434,55 @@ function ReportForm({
   const state = useRows();
   const action = useCollectionAction(onDone);
   const partner = data.partners.find(p => p.id === partnerId);
+  const [message, setMessage] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  // What the lines were read from: sent with the report, to be kept as proof.
+  const [source, setSource] = useState<File | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [unsized, setUnsized] = useState<string | null>(null);
+  const reading = useCollectionAction(({ draft }) => {
+    if (!draft) return;
+    if (draft.periodStart) setPeriodStart(draft.periodStart);
+    if (draft.periodEnd) setPeriodEnd(draft.periodEnd);
+    setWarnings(draft.warnings);
+    state.replace(
+      draft.lines.map(l => {
+        const name = products.find(p => p.id === l.productId)?.name;
+        const price = l.unitPrice ?? (name ? lastPrice(name, l.size) : null);
+        return {
+          productId: l.productId ?? '',
+          size: l.size,
+          count: l.units == null ? '' : String(l.units),
+          price: price == null ? '' : String(price),
+          source: l.source,
+          problems: l.problems,
+          needsSize: l.needsSize,
+        };
+      })
+    );
+  });
+  const read = () => {
+    const from =
+      file ?? (message.trim() ? new File([message], 'message.txt', { type: 'text/plain' }) : null);
+    setSource(from);
+    setUnsized(null);
+    reading.submit({ intent: 'readPartnerReport', partnerId, ...(from ? { source: from } : {}) });
+  };
+  const add = () => {
+    // A size the reader could not match must be chosen, not silently left out.
+    const open = state.rows.findIndex(r => r.needsSize && !r.size);
+    if (open >= 0) return setUnsized(`Line ${open + 1}: choose a size.`);
+    setUnsized(null);
+    action.submit({
+      intent: 'addPartnerReport',
+      partnerId,
+      periodStart,
+      periodEnd,
+      notes,
+      lines: state.json(),
+      ...(source ? { source } : {}),
+    });
+  };
   const running = partner?.reportStyle === 'running_total';
 
   // What this partner last sold the item for (reports are newest first).
@@ -434,6 +500,42 @@ function ReportForm({
           ? `${partner?.name} reports running totals: enter the total sold to date. Only the increase since their last report is counted.`
           : `${partner?.name} reports new sales: enter what sold since their last report. Use a negative number for customer returns.`}
       </p>
+      <fieldset className="space-y-3 rounded-xl border p-3.5">
+        <legend className="eyebrow px-1">Read it from a message or file</legend>
+        <Field label="Their message">
+          <Textarea
+            rows={3}
+            value={message}
+            disabled={!!file}
+            onChange={e => setMessage(e.target.value)}
+          />
+        </Field>
+        <Field label="Or a file" hint="PDF, image, Word, Excel or CSV, up to 4 MB.">
+          <Input
+            type="file"
+            accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.docx,.xlsx,.csv,.tsv,.txt"
+            onChange={e => setFile(e.target.files?.[0] ?? null)}
+          />
+        </Field>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={reading.busy || (!file && !message.trim())}
+          onClick={read}
+        >
+          {reading.busy ? 'Reading…' : 'Read it'}
+        </Button>
+        <ActionError error={reading.error} />
+      </fieldset>
+      {warnings.length > 0 && (
+        <ul role="status" className="space-y-1 rounded-xl border px-3.5 py-2.5 text-[14px]">
+          {warnings.map(warning => (
+            <li key={warning} className="text-destructive">
+              {warning}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="From (optional)">
           <Input type="date" value={periodStart} onChange={e => setPeriodStart(e.target.value)} />
@@ -452,20 +554,8 @@ function ReportForm({
       <Field label="Notes">
         <Textarea rows={2} value={notes} onChange={e => setNotes(e.target.value)} />
       </Field>
-      <ActionError error={action.error} />
-      <Button
-        disabled={action.busy}
-        onClick={() =>
-          action.submit({
-            intent: 'addPartnerReport',
-            partnerId,
-            periodStart,
-            periodEnd,
-            notes,
-            lines: state.json(),
-          })
-        }
-      >
+      <ActionError error={unsized ?? action.error} />
+      <Button disabled={action.busy || reading.busy} onClick={add}>
         {action.busy ? 'Saving…' : 'Add report'}
       </Button>
     </>

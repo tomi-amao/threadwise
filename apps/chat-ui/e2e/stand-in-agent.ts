@@ -39,10 +39,11 @@
  */
 
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { createClient } from '@supabase/supabase-js';
-import { assertLocalSupabase, loadTestEnv, requireEnv } from './env';
+import { assertLocalSupabase, loadTestEnv, MANIFEST_FILE, requireEnv } from './env';
 import { STAND_IN_NOTE } from './helpers/db';
 
 loadTestEnv();
@@ -768,6 +769,38 @@ createServer(async (req, res) => {
     if (body.code !== 'e2e-code')
       return send(res, 400, { detail: { reason: 'token_exchange_failed' } });
     return send(res, 200, { status: 'connected', source_id: 'src-bank', upgraded: revolutUpgrade });
+  }
+
+  // A partner's message or file read into a draft: always one line short of a size, so the
+  // spec can check that it is asked for.
+  if (req.method === 'POST' && req.url === '/partner-sales/read') {
+    req.resume();
+    req.on('end', () => {
+      const { collections } = JSON.parse(readFileSync(MANIFEST_FILE, 'utf8')) as {
+        collections: { partner: { productId: string } };
+      };
+      const partner = collections.partner;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          period_start: null,
+          period_end: null,
+          warnings: ['Read by the stand-in agent.'],
+          lines: [
+            {
+              product_id: partner.productId,
+              size: '',
+              needs_size: false,
+              units: 9,
+              unit_price: 100,
+              source: 'nine cardigans so far',
+              problems: [],
+            },
+          ],
+        })
+      );
+    });
+    return;
   }
 
   if (req.method === 'POST' && req.url === '/accounting/inventory/disposal') {

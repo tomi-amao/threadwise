@@ -3,15 +3,20 @@
  * so row-level security keeps every row inside their own business.
  */
 
+import { createHash } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  MAX_SOURCE_BYTES,
   REPORT_STYLES,
   itemKey,
   type PartnerReport,
   type PartnerSalesData,
+  type ReportDraft,
   type ReportStyle,
 } from '~/lib/partner-sales';
+import { getServerSupabaseClient } from '~/lib/supabase';
 import type { CollectionActionResult } from './collections-actions.server';
+import { AgentError, callAgent } from './invoices.server';
 import { fetchAllRows } from './paginate.server';
 
 interface DbPartner {
@@ -41,6 +46,7 @@ interface DbReport {
   commission_pct: number | string;
   currency: string;
   notes: string | null;
+  source_name: string | null;
 }
 
 interface DbSale {
@@ -83,7 +89,9 @@ export async function getPartnerSales(
     fetchAllRows<DbReport>('partner reports', (from, to) =>
       supabase
         .from('collection_partner_reports')
-        .select('id, partner_id, period_start, period_end, commission_pct, currency, notes')
+        .select(
+          'id, partner_id, period_start, period_end, commission_pct, currency, notes, source_name'
+        )
         .eq('collection_id', collectionId)
         .order('period_end', { ascending: false })
         .order('id')
@@ -146,6 +154,7 @@ export async function getPartnerSales(
       commissionPct: Number(r.commission_pct),
       currency: r.currency,
       notes: r.notes,
+      sourceName: r.source_name,
       lines: byReport.get(r.id) ?? [],
     })),
   };
@@ -202,7 +211,8 @@ interface Item {
 /** The product rows of a report or a stock move, checked, with names read from the database. */
 async function readItems(
   supabase: SupabaseClient,
-  form: FormData
+  form: FormData,
+  { priced = false } = {}
 ): Promise<Item[] | CollectionActionResult> {
   let raw: unknown;
   try {
@@ -232,7 +242,9 @@ async function readItems(
     const count = Number(String(row?.count ?? '').trim() || NaN);
     if (!Number.isInteger(count) || Math.abs(count) > 1_000_000)
       return fail(`${at}: enter the units as a whole number.`);
-    const price = Number(String(row?.price ?? '').trim() || '0');
+    const rawPrice = String(row?.price ?? '').trim();
+    if (priced && !rawPrice) return fail(`${at}: enter the price it sold for.`);
+    const price = Number(rawPrice || '0');
     if (!Number.isFinite(price) || price < 0)
       return fail(`${at}: the price must be a number, zero or more.`);
     const key = itemKey(productName, size);
@@ -289,8 +301,10 @@ export async function addPartnerReport(
   const periodStart = text(form, 'periodStart');
   if (periodStart && !isDay(periodStart)) return fail('Enter the start as a date.');
   if (periodStart && periodStart > periodEnd) return fail('The report ends before it starts.');
-  const items = await readItems(supabase, form);
+  const items = await readItems(supabase, form, { priced: true });
   if (!Array.isArray(items)) return items;
+  const source = sourceOf(form);
+  if (source && source.size > MAX_SOURCE_BYTES) return fail('That file is over the 4 MB limit.');
 
   const { data: partner, error: partnerError } = await supabase
     .from('sales_partners')
@@ -317,7 +331,146 @@ export async function addPartnerReport(
         : error.message
     );
   }
-  return ok('Sales report added', data as string);
+  const reportId = data as string;
+  if (source && !(await keepSource(supabase, reportId, source))) {
+    return ok('Sales report added, but the original could not be saved', reportId);
+  }
+  return ok('Sales report added', reportId);
+}
+
+// ─── The message or file a report came from ───────────────────────────
+
+const BUCKET = 'partner-reports';
+
+function sourceOf(form: FormData): File | null {
+  const file = form.get('source');
+  return file instanceof File && file.size > 0 ? file : null;
+}
+
+const hashOf = async (file: File) =>
+  createHash('sha256')
+    .update(new Uint8Array(await file.arrayBuffer()))
+    .digest('hex');
+
+/**
+ * Store the original beside a report the user has just created. Storage takes the service key;
+ * the row is updated as the user, so only their own report can point at it.
+ */
+async function keepSource(supabase: SupabaseClient, reportId: string, file: File) {
+  const { data: report } = await supabase
+    .from('collection_partner_reports')
+    .select('entity_id')
+    .eq('id', reportId)
+    .maybeSingle();
+  if (!report) return false;
+  const safeName = file.name.replace(/[^\w.-]+/g, '_').slice(-80) || 'report';
+  const path = `${report.entity_id}/${reportId}/${safeName}`;
+  const storage = getServerSupabaseClient().storage.from(BUCKET);
+  const { error } = await storage.upload(path, new Uint8Array(await file.arrayBuffer()), {
+    contentType: file.type || 'application/octet-stream',
+  });
+  if (error) {
+    console.error('Partner report original was not stored:', error.message);
+    return false;
+  }
+  const { error: updateError } = await supabase
+    .from('collection_partner_reports')
+    .update({
+      source_path: path,
+      source_name: file.name.slice(0, 200),
+      source_sha256: await hashOf(file),
+    })
+    .eq('id', reportId);
+  if (updateError) await storage.remove([path]);
+  return !updateError;
+}
+
+/** A short-lived link to a report's original, or null when the user has no such report. */
+export async function partnerSourceUrl(supabase: SupabaseClient, reportId: string) {
+  const { data } = await supabase
+    .from('collection_partner_reports')
+    .select('source_path, source_name')
+    .eq('id', reportId)
+    .maybeSingle();
+  if (!data?.source_path) return null;
+  const signed = await getServerSupabaseClient()
+    .storage.from(BUCKET)
+    .createSignedUrl(data.source_path, 60, { download: data.source_name ?? true });
+  return signed.data?.signedUrl ?? null;
+}
+
+// ─── Reading a message or file into a draft ───────────────────────────
+
+interface AgentDraft {
+  period_start: string | null;
+  period_end: string | null;
+  warnings: string[];
+  lines: {
+    product_id: string | null;
+    size: string;
+    needs_size: boolean;
+    units: number | null;
+    unit_price: number | null;
+    source: string;
+    problems: string[];
+  }[];
+}
+
+export async function readPartnerReport(
+  supabase: SupabaseClient,
+  token: string,
+  entityId: string,
+  collectionId: string,
+  form: FormData
+): Promise<CollectionActionResult> {
+  const partnerId = text(form, 'partnerId');
+  const source = sourceOf(form);
+  if (!partnerId) return fail('Choose a partner.');
+  if (!source) return fail('Paste their message or choose a file.');
+  if (source.size > MAX_SOURCE_BYTES) return fail('That file is over the 4 MB limit.');
+
+  const body = new FormData();
+  body.set('entity_id', entityId);
+  body.set('collection_id', collectionId);
+  body.set('partner_id', partnerId);
+  body.set('file', source, source.name);
+
+  let read: AgentDraft;
+  try {
+    read = await callAgent<AgentDraft>('/partner-sales/read', token, { method: 'POST', body });
+  } catch (error) {
+    if (error instanceof AgentError) return fail(error.message);
+    throw error;
+  }
+
+  const warnings = [...read.warnings];
+  const { data: earlier } = await supabase
+    .from('collection_partner_reports')
+    .select('period_end')
+    .eq('collection_id', collectionId)
+    .eq('source_sha256', await hashOf(source))
+    .limit(1);
+  if (earlier?.length) {
+    warnings.unshift(
+      `This has been entered before, on the report to ${earlier[0].period_end}. Adding it again would count it twice.`
+    );
+  }
+
+  const draft: ReportDraft = {
+    periodStart: read.period_start,
+    periodEnd: read.period_end,
+    warnings,
+    lines: read.lines.map(l => ({
+      productId: l.product_id,
+      size: l.size,
+      needsSize: l.needs_size,
+      units: l.units,
+      unitPrice: l.unit_price,
+      source: l.source,
+      problems: l.problems,
+    })),
+  };
+  return { ok: true, message: 'Read it: check the lines below', draft };
 }
 
 async function removeFrom(
@@ -332,8 +485,11 @@ async function removeFrom(
     .delete()
     .eq('id', id)
     .eq('collection_id', collectionId)
-    .select('id');
+    .select('*');
   if (error) return fail(error.message);
+  // The row was theirs to delete, so its stored original goes with it.
+  const path = (data?.[0] as { source_path?: string | null } | undefined)?.source_path;
+  if (path) await getServerSupabaseClient().storage.from(BUCKET).remove([path]);
   if (!data || data.length === 0) return fail('That was not found on this collection.');
   return ok(message);
 }

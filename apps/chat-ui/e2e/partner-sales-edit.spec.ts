@@ -94,3 +94,42 @@ test.describe('partner sales', () => {
     await expect(holding(page, P.name).getByRole('cell').nth(4)).toHaveText(String(P.sold));
   });
 });
+
+test.describe('partner reports from a message', () => {
+  test('the draft is checked, saved, and keeps the original', async ({ page }) => {
+    await page.goto(at('&drawer=report'));
+    const d = drawer(page);
+    await d.getByLabel('Their message').fill('nine cardigans so far');
+    await d.getByRole('button', { name: 'Read it' }).click();
+    await expect(d.getByRole('status')).toContainText('stand-in');
+    await expect(d.getByLabel('Total sold, line 1')).toHaveValue('9');
+    await d.getByRole('button', { name: 'Add report' }).click();
+    await expect(d).toBeHidden();
+    await expect(holding(page, P.name).getByRole('cell').nth(4)).toHaveText('9');
+
+    const newest = card(page, P.name).locator('details').first();
+    await newest.locator('summary').click();
+    const link = newest.getByRole('link', { name: 'Original: message.txt' });
+    const download = page.waitForEvent('download');
+    await link.click();
+    expect((await download).suggestedFilename()).toBe('message.txt');
+
+    // The same message again is pointed out.
+    await page.goto(at('&drawer=report'));
+    await drawer(page).getByLabel('Their message').fill('nine cardigans so far');
+    await drawer(page).getByRole('button', { name: 'Read it' }).click();
+    await expect(drawer(page).getByRole('status')).toContainText('entered before');
+  });
+
+  test('a line needs a price', async ({ page }) => {
+    await page.goto(at('&drawer=partner'));
+    await drawer(page).getByLabel('Name', { exact: true }).fill('E2E No Price');
+    await drawer(page).getByRole('button', { name: 'Add partner' }).click();
+    await expect(drawer(page)).toBeHidden();
+    await page.goto(at('&drawer=report'));
+    await drawer(page).getByLabel('Partner').selectOption({ label: 'E2E No Price' });
+    await fillLine(page, 'Sold', '1');
+    await drawer(page).getByRole('button', { name: 'Add report' }).click();
+    await expect(drawer(page).getByRole('alert')).toContainText('enter the price');
+  });
+});

@@ -223,6 +223,16 @@ function PartnerCard({
                         </li>
                       ))}
                       {r.notes && <li>Note: {r.notes}</li>}
+                      {r.sourceName && (
+                        <li>
+                          <a
+                            href={`/api/collections/partner-source?report=${r.id}`}
+                            className="underline underline-offset-2 hover:text-foreground"
+                          >
+                            Original: {r.sourceName}
+                          </a>
+                        </li>
+                      )}
                     </ul>
                   </details>
                   <button

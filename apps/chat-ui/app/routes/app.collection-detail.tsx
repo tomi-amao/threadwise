@@ -11,6 +11,7 @@ import { useLoaderData } from 'react-router';
 import { RouteErrorBoundary } from '~/components/RouteErrorBoundary';
 import { CollectionPage } from '~/components/collections/CollectionPage';
 import * as actions from '~/lib/api/collections-actions.server';
+import { requestAccessToken } from '~/lib/api/agent-auth.server';
 import { getCollectionDetail } from '~/lib/api/collections.server';
 import * as partners from '~/lib/api/partner-sales.server';
 import { getUserEntity } from '~/lib/api/entity.server';
@@ -33,7 +34,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const collectionId = params.collectionId!;
   const form = await request.formData();
 
-  const needsEntity = new Set(['addCost', 'createPlan', 'savePartner', 'addPartnerStock']);
+  const needsEntity = new Set([
+    'addCost',
+    'createPlan',
+    'savePartner',
+    'addPartnerStock',
+    'readPartnerReport',
+  ]);
   const intent = String(form.get('intent') ?? '');
   const entity = needsEntity.has(intent) ? await getUserEntity(request) : null;
   if (needsEntity.has(intent) && !entity) {
@@ -49,6 +56,14 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return partners.addPartnerStock(supabase, entity!.id, collectionId, form);
     case 'removePartnerStock':
       return partners.removePartnerStock(supabase, collectionId, form);
+    case 'readPartnerReport':
+      return partners.readPartnerReport(
+        supabase,
+        await requestAccessToken(request),
+        entity!.id,
+        collectionId,
+        form
+      );
     case 'addPartnerReport':
       return partners.addPartnerReport(supabase, collectionId, form);
     case 'removePartnerReport':
