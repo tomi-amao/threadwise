@@ -16,6 +16,7 @@ from .integrations import router as integrations_router
 from .normalization import router as normalization_router
 from .normalization import user_router as normalization_user_router
 from .oauth import router as oauth_router
+from .partner_sales import router as partner_sales_router
 from .realtime import router as realtime_router
 
 # Main API router
@@ -30,6 +31,9 @@ router.include_router(
     integrations_router, prefix="/integrations", tags=["Integrations"]
 )
 router.include_router(oauth_router, prefix="/oauth", tags=["OAuth"])
+router.include_router(
+    partner_sales_router, prefix="/partner-sales", tags=["Partner sales"]
+)
 router.include_router(realtime_router, prefix="/realtime", tags=["Realtime"])
 router.include_router(
     normalization_router, prefix="/normalization", tags=["Normalization"]

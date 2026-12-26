@@ -9,11 +9,13 @@ import { Meter } from '~/components/ui/meter';
 import { Panel } from '~/components/ui/panel';
 import { Stat, StatStrip } from '~/components/ui/stat-strip';
 import type { CollectionDetail } from '~/lib/api/collections.server';
+import { summarisePartners } from '~/lib/partner-sales';
 import { cn } from '~/lib/utils';
 import { int, money, pct, prettyType, shortDate } from './model';
 
 export function OverviewTab({ detail }: { detail: CollectionDetail }) {
   const { collection, sales, costs, memberships, plan } = detail;
+  const partners = summarisePartners(detail.partnerSales);
   const currency = collection.budgetCurrency;
   const cost = costs.reduce((t, c) => t + c.amount, 0);
   const profit = sales.revenue - cost;
@@ -75,6 +77,26 @@ export function OverviewTab({ detail }: { detail: CollectionDetail }) {
           }
         />
       </StatStrip>
+
+      {partners.length > 0 && (
+        <Panel
+          title="Sold by partners"
+          testId="collection-partners"
+          note="On consignment. Not part of the revenue and profit above."
+        >
+          <ul className="divide-y">
+            {partners.map(p => (
+              <li key={p.partner.id} className="flex flex-wrap justify-between gap-2 py-2.5">
+                <span className="text-[15px]">{p.partner.name}</span>
+                <span className="text-[15px] tabular-nums text-text-2">
+                  {int(p.sold)} sold · {int(p.remaining)} with them ·{' '}
+                  {money(p.owed, p.partner.currency, 2)} owed to you
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
         <Panel

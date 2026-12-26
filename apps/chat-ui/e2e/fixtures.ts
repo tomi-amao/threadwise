@@ -149,6 +149,20 @@ export interface SeedManifest {
     };
     rivalName: string;
     rivalId: string;
+    /** The consignment partner on Autumn Layers. */
+    partner: {
+      id: string;
+      reportId: string;
+      name: string;
+      productId: string;
+      productName: string;
+      sent: number;
+      sold: number;
+      remaining: number;
+      yours: string;
+      paid: string;
+      owed: string;
+    };
   };
   /** A second business (and its user) that the first must never see. */
   rival: {

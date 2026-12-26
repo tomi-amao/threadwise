@@ -51,8 +51,8 @@ export function prettyType(value: string): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : 'Other';
 }
 
-export type TabId = 'overview' | 'plan' | 'products' | 'costs';
-export const TAB_IDS: TabId[] = ['overview', 'plan', 'products', 'costs'];
+export type TabId = 'overview' | 'plan' | 'products' | 'costs' | 'partners';
+export const TAB_IDS: TabId[] = ['overview', 'plan', 'products', 'costs', 'partners'];
 export const isTab = (v: string | null): v is TabId => TAB_IDS.includes(v as TabId);
 
 export const COLLECTION_TYPES = ['Seasonal', 'Capsule', 'Collaboration', 'Core range', 'Clearance'];

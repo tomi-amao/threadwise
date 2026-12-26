@@ -59,7 +59,7 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 3.8.0
 
       # Applies supabase/migrations (the baseline) to a fresh local database.
       # Services the app does not use are skipped to keep startup fast.
@@ -139,7 +139,7 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 3.8.0
 
       # Applies supabase/migrations (the baseline) to a fresh local database.
       # Services the app does not use are skipped to keep startup fast.

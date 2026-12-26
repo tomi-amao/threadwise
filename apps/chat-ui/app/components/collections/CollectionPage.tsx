@@ -1,6 +1,6 @@
 /**
- * CollectionPage: one collection. Overview (how it is doing), Plan (the forecast), Products and
- * Costs. The header carries what is true of the whole collection and one amber action that
+ * CollectionPage: one collection. Overview (how it is doing), Plan (the forecast), Products,
+ * Costs and Partner sales (consignment). The header carries what is true of the whole collection and one amber action that
  * always matches the tab. Tab and any open drawer live in the URL.
  */
 
@@ -15,6 +15,14 @@ import { useUrlParams } from '~/lib/use-url-params';
 import { CollectionDrawer } from './CollectionDrawer';
 import { AddCostDrawer, CostsTab, EditCostDrawer } from './CostsTab';
 import { OverviewTab } from './OverviewTab';
+import { PartnerCostDrawer } from './PartnerCostDrawer';
+import {
+  PartnerDrawer,
+  PartnerPaymentDrawer,
+  PartnerReportDrawer,
+  PartnerStockDrawer,
+} from './PartnerDrawers';
+import { PartnerSalesTab } from './PartnerSalesTab';
 import { LineDrawer, PlanCostDrawer, TermsDrawer } from './PlanDrawers';
 import { PlanTab } from './PlanTab';
 import { AddProductsDrawer, EditProductDrawer, ProductsTab } from './ProductsTab';
@@ -45,6 +53,7 @@ export function CollectionPage({ detail }: { detail: CollectionDetail }) {
     { id: 'plan' as const, label: 'Plan' },
     { id: 'products' as const, label: 'Products', count: detail.memberships.length },
     { id: 'costs' as const, label: 'Costs', count: detail.costs.length },
+    { id: 'partners' as const, label: 'Partner sales', count: detail.partnerSales.reports.length },
   ];
 
   // One amber action per view, and it always matches what the tab is for.
@@ -57,11 +66,15 @@ export function CollectionPage({ detail }: { detail: CollectionDetail }) {
           : null
         : tab === 'costs'
           ? { label: 'Add cost', run: () => openDrawer('cost') }
-          : null;
+          : tab === 'partners' && detail.partnerSales.partners.length > 0
+            ? { label: 'Add sales report', run: () => openDrawer('report') }
+            : null;
 
   const takenProducts = new Set(
     detail.memberships.map(m => m.productId).filter((id): id is string => !!id)
   );
+  // A partner can only hold what is in the collection.
+  const collectionProducts = detail.productOptions.filter(o => takenProducts.has(o.id));
   const membership = detail.memberships.find(m => m.id === item) ?? null;
   const cost = detail.costs.find(c => c.id === item) ?? null;
   const line = plan?.lines.find(l => l.id === item) ?? null;
@@ -154,8 +167,50 @@ export function CollectionPage({ detail }: { detail: CollectionDetail }) {
               onEdit={id => openDrawer('editcost', id)}
             />
           )}
+          {tab === 'partners' && (
+            <PartnerSalesTab
+              data={detail.partnerSales}
+              onAddPartner={() => openDrawer('partner')}
+              onEditPartner={id => openDrawer('partner', id)}
+              onStock={() => openDrawer('stock')}
+              onPayment={id => openDrawer('payment', id)}
+              onCost={id => openDrawer('cost-entry', id)}
+            />
+          )}
         </div>
       </div>
+
+      <PartnerDrawer
+        partner={detail.partnerSales.partners.find(p => p.id === item) ?? null}
+        open={drawer === 'partner'}
+        onClose={close}
+      />
+      <PartnerStockDrawer
+        data={detail.partnerSales}
+        products={collectionProducts}
+        open={drawer === 'stock'}
+        onClose={close}
+      />
+      <PartnerCostDrawer
+        data={detail.partnerSales}
+        products={detail.productOptions}
+        reportId={item}
+        open={drawer === 'cost-entry'}
+        onClose={close}
+      />
+      <PartnerPaymentDrawer
+        data={detail.partnerSales}
+        partnerId={item}
+        open={drawer === 'payment'}
+        onClose={close}
+      />
+      <PartnerReportDrawer
+        data={detail.partnerSales}
+        products={collectionProducts}
+        open={drawer === 'report'}
+        onClose={close}
+        onSaved={id => openDrawer('cost-entry', id)}
+      />
 
       <CollectionDrawer collection={collection} open={drawer === 'edit'} onClose={close} />
       <AddProductsDrawer

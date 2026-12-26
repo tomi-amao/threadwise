@@ -63,5 +63,6 @@ export default [
   route('api/reports/cash-flow-pack', 'routes/api.reports.cash-flow-pack.tsx'),
   route('api/tax/ct600-pack', 'routes/api.tax.ct600-pack.tsx'),
   route('api/collections/plan-pack', 'routes/api.collections.plan-pack.tsx'),
+  route('api/collections/partner-source', 'routes/api.collections.partner-source.tsx'),
   route('api/collections/transactions', 'routes/api.collections.transactions.tsx'),
 ] satisfies RouteConfig;

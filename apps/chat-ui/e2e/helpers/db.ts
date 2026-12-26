@@ -616,6 +616,11 @@ export async function readTxnInvoiceId(id: string): Promise<string | undefined> 
 
 const COLLECTION_TABLES = [
   // Children first, so deleting what a test added never trips a foreign key.
+  'collection_partner_payments',
+  'collection_partner_report_lines',
+  'collection_partner_reports',
+  'collection_partner_stock',
+  'sales_partners',
   'collection_plan_lines',
   'collection_plan_costs',
   'collection_plans',
@@ -638,6 +643,8 @@ export async function snapshotCollections(): Promise<CollectionSnapshot> {
 
 /** Remove what a test added, put back anything it removed, and restore every row it changed. */
 export async function restoreCollections(before: CollectionSnapshot): Promise<void> {
+  // Cost entries first: a report with one in the books cannot be deleted.
+  await rest('DELETE', 'journals', 'source_type=eq.partner_report_cogs');
   // Delete additions children first, so a foreign key never trips.
   for (const table of COLLECTION_TABLES) {
     const now = await rest<Row[]>('GET', table, 'select=id&limit=5000');
