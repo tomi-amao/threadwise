@@ -8,7 +8,9 @@ import {
   deleteStandInMovements,
   readItemBySku,
   readItems,
+  readProductStatus,
   restoreItem,
+  setProductStatus,
   type ItemRow,
 } from './helpers/db';
 
@@ -47,6 +49,31 @@ const tile = (page: import('@playwright/test').Page, label: string) =>
   page.getByRole('main').getByText(label, { exact: true }).first().locator('xpath=..');
 
 test.describe('inventory edits', () => {
+  test('a draft product keeps its stock in the list, labelled Draft', async ({ page }) => {
+    const { product_id: productId } = await readItemBySku(inv.healthySku);
+    const status = await readProductStatus(productId!);
+    await setProductStatus(productId!, 'draft');
+    try {
+      await page.goto(`/inventory?q=${inv.healthySku}`);
+      const row = page
+        .getByRole('region', { name: 'Stock levels' })
+        .locator('tbody tr', { hasText: inv.healthySku });
+      await expect(row).toContainText('Draft');
+      await expect(row).toContainText('120');
+      // Draft stock counts like any other.
+      await expect(tile(page, 'Units on hand')).toContainText(
+        inv.unitsOnHand.toLocaleString('en-GB')
+      );
+
+      await row.getByRole('button').click();
+      const drawer = page.getByRole('dialog');
+      await expect(drawer.getByText('Draft', { exact: true })).toBeVisible();
+      await expect(drawer.getByRole('region', { name: 'Stock' })).toContainText('120');
+    } finally {
+      await setProductStatus(productId!, status);
+    }
+  });
+
   test('recording a gift lowers on-hand and shows in the breakdown and the ledger', async ({
     page,
   }) => {

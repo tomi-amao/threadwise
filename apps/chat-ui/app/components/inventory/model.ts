@@ -56,6 +56,8 @@ export interface InventoryEntry {
   costed: boolean;
   /** Its product is archived: listed on request, and left out of the headline numbers. */
   archived: boolean;
+  /** Its product is a draft: labelled, and counted like any other stock. */
+  draft: boolean;
 }
 
 export function stateOf(stock: StockLevelRow): StockState {
@@ -97,6 +99,7 @@ export function buildEntries(items: InventoryItemRow[], stock: StockLevelRow[]):
         linked: itemType !== 'sellable' || !!item.productId,
         costed: item.unitCost > 0,
         archived: item.archived,
+        draft: item.draft,
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name) || (a.sku ?? '').localeCompare(b.sku ?? ''));
