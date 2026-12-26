@@ -62,6 +62,8 @@ def test_text_pdf_and_images_are_passed_on():
 @pytest.mark.parametrize(
     "content,name",
     [(b"", "a.txt"), (b"x" * (MAX_BYTES + 1), "a.txt"), (b"x", "old.xls")],
+    # Named, or pytest builds each test's name from its bytes: a 4 MB name stalled CI.
+    ids=["empty", "too-big", "old-format"],
 )
 def test_what_cannot_be_read_is_refused(content, name):
     with pytest.raises(ReportReadError):
