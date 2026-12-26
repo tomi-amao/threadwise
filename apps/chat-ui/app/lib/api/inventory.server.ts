@@ -126,6 +126,8 @@ export interface InventoryItemRow {
   productVariants: ProductVariant[];
   /** The linked product is archived (only listed when archived products are asked for) */
   archived: boolean;
+  /** The linked product is a draft: not on sale yet, but its stock is still held */
+  draft: boolean;
 }
 
 export interface ProductVariant {
@@ -237,6 +239,7 @@ export async function getInventoryProductList(
       attributes: variant?.attributes ?? {},
       productVariants,
       archived: false,
+      draft: false,
     };
   }
 
@@ -246,6 +249,7 @@ export async function getInventoryProductList(
       const row = rawItemToRow(item, variants);
       row.productName = p.name;
       row.archived = p.status === 'archived';
+      row.draft = p.status === 'draft';
       return row;
     });
     const uncostedCount = linkedItems.filter(i => i.unitCost <= 0).length;
@@ -550,7 +554,8 @@ export async function getStockLevels(
       if (row.item_type === 'sample' || row.item_type === 'material') return true;
       if (!row.product_id) return false;
       const status = row.products?.status;
-      return row.products && (status !== 'archived' || includeArchived) && status !== 'draft';
+      // Drafts are listed: they are not on sale yet, but the stock is held.
+      return row.products && (status !== 'archived' || includeArchived);
     })
     .map(row => {
       const onHand = Number(row.on_hand ?? 0);
