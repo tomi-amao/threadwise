@@ -120,7 +120,10 @@ function ItemCell({ entry, onOpen }: { entry: InventoryEntry; onOpen: () => void
       }}
       className="block max-w-[320px] rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <span className="block truncate">{entry.name}</span>
+      <span className="flex items-center gap-2">
+        <span className="truncate">{entry.name}</span>
+        {entry.draft && <Chip tone="draft">Draft</Chip>}
+      </span>
       <span className="block truncate font-mono text-xs text-text-2">
         {entry.sku ?? 'No SKU'}
         {entry.archived && ' · Archived'}

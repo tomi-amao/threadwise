@@ -156,6 +156,7 @@ function Body({
               {k}: {v}
             </Chip>
           ))}
+          {entry.draft && <Chip tone="draft">Draft</Chip>}
           {entry.state && <Chip tone={STATE_TONE[entry.state]}>{STATE_LABEL[entry.state]}</Chip>}
           {entry.itemType !== 'sellable' ? (
             <Chip tone="planned">{entry.itemType === 'sample' ? 'Sample' : 'Material'}</Chip>

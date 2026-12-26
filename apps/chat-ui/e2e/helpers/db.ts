@@ -68,6 +68,16 @@ export async function restoreItem(row: ItemRow): Promise<void> {
   });
 }
 
+export async function readProductStatus(id: string): Promise<string> {
+  const rows = await rest<{ status: string }[]>('GET', 'products', `id=eq.${id}&select=status`);
+  if (!rows[0]) throw new Error(`No product ${id}`);
+  return rows[0].status;
+}
+
+export async function setProductStatus(id: string, status: string): Promise<void> {
+  await rest('PATCH', 'products', `id=eq.${id}`, { status });
+}
+
 export async function deleteStandInMovements(): Promise<void> {
   await rest('DELETE', 'inventory_movements', `notes=eq.${encodeURIComponent(STAND_IN_NOTE)}`);
 }
