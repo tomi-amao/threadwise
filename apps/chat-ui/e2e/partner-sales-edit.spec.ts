@@ -32,6 +32,13 @@ async function fillLine(page: Page, countLabel: string, count: string, price?: s
   if (price) await d.getByLabel(/^Price .*, line 1$/).fill(price);
 }
 
+/** Saving a report shows what to do about its stock and cost. */
+async function closeStockAndCost(page: Page) {
+  await expect(drawer(page).getByRole('region', { name: 'Stock to change' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(drawer(page)).toBeHidden();
+}
+
 test.describe('partner sales', () => {
   test('running totals count only what is new', async ({ page }) => {
     await page.goto(at());
@@ -41,7 +48,7 @@ test.describe('partner sales', () => {
     await page.goto(at('&drawer=report'));
     await fillLine(page, 'Total sold', String(P.sold + 2), '100');
     await drawer(page).getByRole('button', { name: 'Add report' }).click();
-    await expect(drawer(page)).toBeHidden();
+    await closeStockAndCost(page);
     await expect(holding(page, P.name).getByRole('cell').nth(4)).toHaveText(String(P.sold + 2));
     await expect(holding(page, P.name).getByRole('cell').nth(5)).toHaveText(
       String(P.remaining - 2)
@@ -74,7 +81,7 @@ test.describe('partner sales', () => {
     await d.getByLabel('Partner').selectOption({ label: 'E2E Stockist' });
     await fillLine(page, 'Sold', '2', '50');
     await d.getByRole('button', { name: 'Add report' }).click();
-    await expect(d).toBeHidden();
+    await closeStockAndCost(page);
 
     await expect(holding(page, 'E2E Stockist').getByRole('cell').nth(5)).toHaveText('4');
     // 2 at £50, less their 40%.
@@ -104,7 +111,7 @@ test.describe('partner reports from a message', () => {
     await expect(d.getByRole('status')).toContainText('stand-in');
     await expect(d.getByLabel('Total sold, line 1')).toHaveValue('9');
     await d.getByRole('button', { name: 'Add report' }).click();
-    await expect(d).toBeHidden();
+    await closeStockAndCost(page);
     await expect(holding(page, P.name).getByRole('cell').nth(4)).toHaveText('9');
 
     const newest = card(page, P.name).locator('details').first();
@@ -164,5 +171,54 @@ test.describe('partner payments', () => {
     await d.getByLabel(/^Paid off/).fill('99999999');
     await d.getByRole('button', { name: 'Link payment' }).click();
     await expect(d.getByRole('alert')).toContainText('more than is left');
+  });
+});
+
+test.describe('cost of goods', () => {
+  const addReport = async (page: Page, total: string) => {
+    await page.goto(at('&drawer=report'));
+    await fillLine(page, 'Total sold', total, '100');
+    await drawer(page).getByRole('button', { name: 'Add report' }).click();
+  };
+  const newest = (page: Page) =>
+    card(page, P.name)
+      .getByRole('button', { name: /^Stock and cost for report/ })
+      .first();
+
+  test('a saved report says what to take off, and records its cost on approval', async ({
+    page,
+  }) => {
+    await addReport(page, String(P.sold + 2));
+    const d = drawer(page);
+    await expect(d.getByRole('region', { name: 'Stock to change' })).toContainText(
+      `Take off 2 × ${P.productName}`
+    );
+    await d.getByLabel(/^Unit cost of/).fill('20');
+    await d.getByRole('button', { name: 'Record £40.00' }).click();
+    await expect(d).toBeHidden();
+    await expect(newest(page)).toHaveText('Cost £40.00');
+
+    await newest(page).click();
+    await drawer(page).getByRole('button', { name: 'Remove cost entry' }).click();
+    await expect(drawer(page)).toBeHidden();
+    await expect(newest(page)).toHaveText('Stock and cost');
+  });
+
+  test('a report with a recorded cost can still be deleted', async ({ page }) => {
+    await addReport(page, String(P.sold + 1));
+    await drawer(page)
+      .getByLabel(/^Unit cost of/)
+      .fill('15');
+    await drawer(page).getByRole('button', { name: 'Record £15.00' }).click();
+    await expect(newest(page)).toHaveText('Cost £15.00');
+
+    await card(page, P.name)
+      .getByRole('button', { name: /^Delete report/ })
+      .first()
+      .click();
+    await expect(drawer(page)).toContainText('cost entry is reversed');
+    await drawer(page).getByRole('button', { name: 'Delete' }).click();
+    await expect(drawer(page)).toBeHidden();
+    await expect(card(page, P.name).getByRole('button', { name: /^Delete report/ })).toHaveCount(2);
   });
 });

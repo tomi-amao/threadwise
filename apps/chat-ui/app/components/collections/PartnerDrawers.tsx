@@ -403,11 +403,14 @@ export function PartnerReportDrawer({
   products,
   open,
   onClose,
+  onSaved,
 }: {
   data: PartnerSalesData;
   products: ProductOption[];
   open: boolean;
   onClose: () => void;
+  /** Told the new report's id, to show what to do about its stock and cost. */
+  onSaved: (reportId: string) => void;
 }) {
   return (
     <Drawer
@@ -417,7 +420,7 @@ export function PartnerReportDrawer({
       title="What they sold."
       description="Enter a partner's sales report"
     >
-      {open && <ReportForm data={data} products={products} onDone={onClose} />}
+      {open && <ReportForm data={data} products={products} onSaved={onSaved} />}
     </Drawer>
   );
 }
@@ -425,18 +428,18 @@ export function PartnerReportDrawer({
 function ReportForm({
   data,
   products,
-  onDone,
+  onSaved,
 }: {
   data: PartnerSalesData;
   products: ProductOption[];
-  onDone: () => void;
+  onSaved: (reportId: string) => void;
 }) {
   const [partnerId, setPartnerId] = useState(data.partners[0]?.id ?? '');
   const [periodStart, setPeriodStart] = useState('');
   const [periodEnd, setPeriodEnd] = useState(today);
   const [notes, setNotes] = useState('');
   const state = useRows();
-  const action = useCollectionAction(onDone);
+  const action = useCollectionAction(({ id }) => id && onSaved(id));
   const partner = data.partners.find(p => p.id === partnerId);
   const [message, setMessage] = useState('');
   const [file, setFile] = useState<File | null>(null);

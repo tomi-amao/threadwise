@@ -31,12 +31,14 @@ export function PartnerSalesTab({
   onEditPartner,
   onStock,
   onPayment,
+  onCost,
 }: {
   data: PartnerSalesData;
   onAddPartner: () => void;
   onEditPartner: (id: string) => void;
   onStock: () => void;
   onPayment: (partnerId: string) => void;
+  onCost: (reportId: string) => void;
 }) {
   const [removal, setRemoval] = useState<Removal | null>(null);
   const remove = useCollectionAction(() => setRemoval(null));
@@ -79,6 +81,7 @@ export function PartnerSalesTab({
           onEdit={() => onEditPartner(s.partner.id)}
           onRemove={setRemoval}
           onPayment={() => onPayment(s.partner.id)}
+          onCost={onCost}
         />
       ))}
 
@@ -117,12 +120,14 @@ function PartnerCard({
   onEdit,
   onRemove,
   onPayment,
+  onCost,
 }: {
   summary: PartnerSummary;
   data: PartnerSalesData;
   onEdit: () => void;
   onRemove: (removal: Removal) => void;
   onPayment: () => void;
+  onCost: (reportId: string) => void;
 }) {
   const { partner, holdings } = summary;
   const reports = data.reports.filter(r => r.partnerId === partner.id);
@@ -241,6 +246,18 @@ function PartnerCard({
                       )}
                     </ul>
                   </details>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onCost(r.id)}
+                    aria-label={`Stock and cost for report ${label}`}
+                  >
+                    {!r.cost
+                      ? 'Stock and cost'
+                      : r.cost.stale
+                        ? 'Cost out of date'
+                        : `Cost ${money(r.cost.total, 'GBP', 2)}`}
+                  </Button>
                   <button
                     type="button"
                     aria-label={`Delete report ${label}`}
@@ -248,7 +265,7 @@ function PartnerCard({
                     onClick={() =>
                       onRemove({
                         title: 'Delete this report?',
-                        description: `The report from ${partner.name} (${label}) and its sales are removed.${running ? ' Later running totals are worked out again without it.' : ''}`,
+                        description: `The report from ${partner.name} (${label}) and its sales are removed.${r.cost ? ' Its cost entry is reversed.' : ''}${running ? ' Later running totals are worked out again without it.' : ''}`,
                         fields: { intent: 'removePartnerReport', reportId: r.id },
                       })
                     }

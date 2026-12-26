@@ -2159,6 +2159,7 @@ async function main() {
   // sent), and the rival's own, which must stay unseen.
   const autumnProduct = products[0];
   const partnerIds: string[] = [];
+  const reportIds: string[] = [];
   for (const [owner, collection, partnerName] of [
     [entityId, colId('Autumn Layers'), 'Harbour Store'],
     [rid, colId('Rival Drop'), 'Rival Stockist'],
@@ -2221,6 +2222,7 @@ async function main() {
           .select('id')
           .single()
       )) as { id: string };
+      reportIds.push(report.id);
       await must(
         'collection_partner_report_lines',
         supabase
@@ -2234,6 +2236,8 @@ async function main() {
     count: 3,
     partner: {
       id: partnerIds[0],
+      // The newer of its two reports.
+      reportId: reportIds[1],
       name: 'Harbour Store',
       productId: autumnProduct.id,
       productName: autumnProduct.name,

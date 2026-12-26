@@ -395,3 +395,14 @@ figures already in the books or needs a decision. The tests do not pin these as 
   some suppliers by name (`account_mapping._KEYWORD_RULES`), `PERPETUAL_COGS_START`, and one
   shared chart of accounts.
 - **HMRC payments** go to 2030 VAT Payable whatever they are for, including corporation tax.
+
+## Cost of goods for partner (consignment) sales
+
+A sales partner's report has no order, so nothing journals the cost of what sold. The user
+approves it from the report (`services/partner_cogs.py`): DR 5005 / CR 1033 at the unit costs they
+confirmed, dated to the end of the report's period, `source_type = 'partner_report_cogs'` with the
+report's id. Net returns post the other way round. No stock quantity changes: the user lowers
+their store's stock themselves. Removing the entry, or deleting the report, voids it, and the
+database refuses to delete a report while it is posted. Reports ending before
+`PERPETUAL_COGS_START` get none. A manual stock restatement must leave these units out, or their
+cost is counted twice.

@@ -288,6 +288,10 @@ test.describe('layout and accessibility', () => {
     ['partner', detail(C.autumn.id, '?tab=partners&drawer=partner')],
     ['partner stock', detail(C.autumn.id, '?tab=partners&drawer=stock')],
     ['partner report', detail(C.autumn.id, '?tab=partners&drawer=report')],
+    [
+      'partner stock and cost',
+      detail(C.autumn.id, `?tab=partners&drawer=cost-entry&item=${C.partner.reportId}`),
+    ],
     ['partner payment', detail(C.autumn.id, `?tab=partners&drawer=payment&item=${C.partner.id}`)],
   ];
 

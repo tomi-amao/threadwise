@@ -10,6 +10,7 @@ import {
   REPORT_STYLES,
   itemKey,
   type PartnerReport,
+  type PartnerReportLine,
   type PartnerSalesData,
   type PaymentChoice,
   type ReportDraft,
@@ -17,7 +18,7 @@ import {
 } from '~/lib/partner-sales';
 import { getServerSupabaseClient } from '~/lib/supabase';
 import type { CollectionActionResult } from './collections-actions.server';
-import { AgentError, callAgent } from './invoices.server';
+import { AgentError, callAgent, jsonInit } from './invoices.server';
 import { fetchAllRows } from './paginate.server';
 
 interface DbPartner {
@@ -147,9 +148,19 @@ export async function getPartnerSales(
       unitPrice: Number(s.unit_price),
       gross: Number(s.gross_amount),
       yours: Number(s.your_amount),
+      suggestedCost: null,
+      costNote: null,
     });
     byReport.set(s.report_id, lines);
   }
+
+  const [costs] = await Promise.all([
+    readReportCosts(
+      supabase,
+      reports.map(r => r.id)
+    ),
+    suggestUnitCosts(supabase, [...byReport.values()].flat()),
+  ]);
 
   return {
     partners: partners.map(p => ({
@@ -179,6 +190,7 @@ export async function getPartnerSales(
       notes: r.notes,
       sourceName: r.source_name,
       lines: byReport.get(r.id) ?? [],
+      cost: reportCost(costs.get(r.id), byReport.get(r.id) ?? []),
     })),
     payments: payments
       .map(p => ({
@@ -193,6 +205,99 @@ export async function getPartnerSales(
       }))
       .sort((a, b) => b.paidOn.localeCompare(a.paidOn)),
   };
+}
+
+// ─── Cost of goods ────────────────────────────────────────────────────
+
+const COST_SOURCE = 'partner_report_cogs';
+
+interface CostEntry {
+  total: number;
+  lines: { line_id: string; units: number; unit_cost: number }[];
+}
+
+/** The posted cost entry of each report that has one. */
+async function readReportCosts(supabase: SupabaseClient, reportIds: string[]) {
+  const found = new Map<string, CostEntry>();
+  if (reportIds.length === 0) return found;
+  const { data, error } = await supabase
+    .from('journals')
+    .select('source_id, metadata')
+    .eq('source_type', COST_SOURCE)
+    .eq('status', 'posted')
+    .in('source_id', reportIds);
+  if (error) throw new Error(`Failed to load cost entries: ${error.message}`);
+  for (const row of data ?? []) found.set(row.source_id as string, row.metadata as CostEntry);
+  return found;
+}
+
+function reportCost(entry: CostEntry | undefined, lines: PartnerReportLine[]) {
+  if (!entry) return null;
+  const then = entry.lines
+    .map(l => `${l.line_id}:${l.units}`)
+    .sort()
+    .join();
+  const now = lines
+    .filter(l => l.soldUnits !== 0)
+    .map(l => `${l.id}:${l.soldUnits}`)
+    .sort()
+    .join();
+  return {
+    total: Number(entry.total),
+    unitCosts: Object.fromEntries(entry.lines.map(l => [l.line_id, l.unit_cost])),
+    stale: then !== now,
+  };
+}
+
+/**
+ * Fill each line's unit cost from the product's stock records, matched to the size sold. Only
+ * when they agree: two costs for one line are left for the user to choose between.
+ */
+async function suggestUnitCosts(supabase: SupabaseClient, lines: PartnerReportLine[]) {
+  const ids = [...new Set(lines.flatMap(l => (l.productId ? [l.productId] : [])))];
+  if (ids.length === 0) return;
+  const [items, products] = await Promise.all([
+    supabase
+      .from('inventory_items')
+      .select('product_id, variant_external_id, unit_cost')
+      .in('product_id', ids),
+    supabase.from('products').select('id, variants').in('id', ids),
+  ]);
+  if (items.error) throw new Error(`Failed to load unit costs: ${items.error.message}`);
+  if (products.error) throw new Error(`Failed to load products: ${products.error.message}`);
+
+  type Variant = { external_id?: string; attributes?: Record<string, unknown> };
+  const variantsOf = new Map(
+    (products.data ?? []).map(p => [
+      p.id as string,
+      (Array.isArray(p.variants) ? p.variants : []) as Variant[],
+    ])
+  );
+  for (const line of lines) {
+    if (!line.productId) continue;
+    const size = line.size.toLowerCase();
+    const sized = new Set(
+      (variantsOf.get(line.productId) ?? [])
+        .filter(v =>
+          Object.entries(v.attributes ?? {}).some(
+            ([key, value]) => key.toLowerCase() === 'size' && String(value).toLowerCase() === size
+          )
+        )
+        .map(v => v.external_id)
+    );
+    const all = (items.data ?? []).filter(i => i.product_id === line.productId);
+    const matched = all.filter(i => sized.has(i.variant_external_id as string));
+    const costs = [
+      ...new Set(
+        (matched.length ? matched : all).map(i => Number(i.unit_cost)).filter(cost => cost > 0)
+      ),
+    ].sort((a, b) => a - b);
+    if (costs.length === 1) line.suggestedCost = costs[0];
+    else
+      line.costNote = costs.length
+        ? `Costs differ: ${costs.map(c => `£${c.toFixed(2)}`).join(', ')}`
+        : 'No cost recorded for this product';
+  }
 }
 
 // ─── Writes ───────────────────────────────────────────────────────────
@@ -523,7 +628,13 @@ async function removeFrom(
     .eq('id', id)
     .eq('collection_id', collectionId)
     .select('*');
-  if (error) return fail(error.message);
+  if (error) {
+    return fail(
+      error.message.includes('partner_report_has_cost')
+        ? 'Remove the cost entry before deleting this report.'
+        : error.message
+    );
+  }
   // The row was theirs to delete, so its stored original goes with it.
   const path = (data?.[0] as { source_path?: string | null } | undefined)?.source_path;
   if (path) await getServerSupabaseClient().storage.from(BUCKET).remove([path]);
@@ -531,18 +642,104 @@ async function removeFrom(
   return ok(message);
 }
 
-export const removePartnerReport = (
+/** The report on this collection, as the user sees it, before the agent is asked about it. */
+async function ownReport(supabase: SupabaseClient, collectionId: string, reportId: string) {
+  const { data } = await supabase
+    .from('collection_partner_reports')
+    .select('id')
+    .eq('id', reportId)
+    .eq('collection_id', collectionId)
+    .maybeSingle();
+  return !!data;
+}
+
+const dropCost = (token: string, entityId: string, reportId: string) =>
+  callAgent<{ removed: boolean }>(
+    `/partner-sales/reports/${encodeURIComponent(reportId)}/cost?entity_id=${encodeURIComponent(entityId)}`,
+    token,
+    { method: 'DELETE' }
+  );
+
+export async function removePartnerReport(
   supabase: SupabaseClient,
+  token: string,
+  entityId: string,
   collectionId: string,
   form: FormData
-) =>
-  removeFrom(
+): Promise<CollectionActionResult> {
+  const reportId = text(form, 'reportId');
+  // A recorded cost is reversed first: the database refuses to delete the report otherwise.
+  if ((await readReportCosts(supabase, [reportId])).size) {
+    if (!(await ownReport(supabase, collectionId, reportId)))
+      return fail('That was not found on this collection.');
+    try {
+      await dropCost(token, entityId, reportId);
+    } catch (error) {
+      if (error instanceof AgentError) return fail(error.message);
+      throw error;
+    }
+  }
+  return removeFrom(
     supabase,
     'collection_partner_reports',
     collectionId,
-    text(form, 'reportId'),
+    reportId,
     'Report deleted'
   );
+}
+
+export async function recordPartnerCost(
+  supabase: SupabaseClient,
+  token: string,
+  entityId: string,
+  collectionId: string,
+  form: FormData
+): Promise<CollectionActionResult> {
+  const reportId = text(form, 'reportId');
+  if (!(await ownReport(supabase, collectionId, reportId)))
+    return fail('That report was not found.');
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(text(form, 'costs') || '{}') as Record<string, unknown>;
+  } catch {
+    return fail('Those costs could not be read.');
+  }
+  const unitCosts = Object.fromEntries(
+    Object.entries(raw)
+      .map(([line, cost]) => [line, Number(cost)] as const)
+      .filter(([, cost]) => Number.isFinite(cost) && cost > 0)
+  );
+  try {
+    await callAgent(
+      `/partner-sales/reports/${encodeURIComponent(reportId)}/cost`,
+      token,
+      jsonInit('POST', { entity_id: entityId, unit_costs: unitCosts })
+    );
+  } catch (error) {
+    if (error instanceof AgentError) return fail(error.message);
+    throw error;
+  }
+  return ok('Cost recorded');
+}
+
+export async function removePartnerCost(
+  supabase: SupabaseClient,
+  token: string,
+  entityId: string,
+  collectionId: string,
+  form: FormData
+): Promise<CollectionActionResult> {
+  const reportId = text(form, 'reportId');
+  if (!(await ownReport(supabase, collectionId, reportId)))
+    return fail('That report was not found.');
+  try {
+    await dropCost(token, entityId, reportId);
+  } catch (error) {
+    if (error instanceof AgentError) return fail(error.message);
+    throw error;
+  }
+  return ok('Cost entry removed');
+}
 
 export const removePartnerStock = (
   supabase: SupabaseClient,

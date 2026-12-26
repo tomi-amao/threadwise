@@ -15,6 +15,7 @@ import { useUrlParams } from '~/lib/use-url-params';
 import { CollectionDrawer } from './CollectionDrawer';
 import { AddCostDrawer, CostsTab, EditCostDrawer } from './CostsTab';
 import { OverviewTab } from './OverviewTab';
+import { PartnerCostDrawer } from './PartnerCostDrawer';
 import {
   PartnerDrawer,
   PartnerPaymentDrawer,
@@ -173,6 +174,7 @@ export function CollectionPage({ detail }: { detail: CollectionDetail }) {
               onEditPartner={id => openDrawer('partner', id)}
               onStock={() => openDrawer('stock')}
               onPayment={id => openDrawer('payment', id)}
+              onCost={id => openDrawer('cost-entry', id)}
             />
           )}
         </div>
@@ -189,6 +191,13 @@ export function CollectionPage({ detail }: { detail: CollectionDetail }) {
         open={drawer === 'stock'}
         onClose={close}
       />
+      <PartnerCostDrawer
+        data={detail.partnerSales}
+        products={detail.productOptions}
+        reportId={item}
+        open={drawer === 'cost-entry'}
+        onClose={close}
+      />
       <PartnerPaymentDrawer
         data={detail.partnerSales}
         partnerId={item}
@@ -200,6 +209,7 @@ export function CollectionPage({ detail }: { detail: CollectionDetail }) {
         products={collectionProducts}
         open={drawer === 'report'}
         onClose={close}
+        onSaved={id => openDrawer('cost-entry', id)}
       />
 
       <CollectionDrawer collection={collection} open={drawer === 'edit'} onClose={close} />

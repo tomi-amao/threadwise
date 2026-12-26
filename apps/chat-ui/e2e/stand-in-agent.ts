@@ -397,6 +397,58 @@ async function deleteInvoice(res: import('node:http').ServerResponse, id: string
   send(res, 200, { success: true, deleted: true });
 }
 
+async function partnerCost(method: string, reportId: string, body: string) {
+  const mine = { source_type: 'partner_report_cogs', source_id: reportId };
+  if (method === 'DELETE') {
+    await supabase.from('journals').update({ status: 'reversed' }).match(mine);
+    return { removed: true };
+  }
+  const { entity_id, unit_costs } = JSON.parse(body) as {
+    entity_id: string;
+    unit_costs: Record<string, number>;
+  };
+  const { data: report } = await supabase
+    .from('collection_partner_reports')
+    .select('period_end')
+    .eq('id', reportId)
+    .single();
+  const { data: sales } = await supabase
+    .from('collection_partner_sales')
+    .select('line_id, sold_units')
+    .eq('report_id', reportId);
+  const lines = (sales ?? [])
+    .filter(s => Number(s.sold_units) !== 0)
+    .map(s => ({
+      line_id: s.line_id as string,
+      units: Number(s.sold_units),
+      unit_cost: unit_costs[s.line_id as string],
+    }));
+  const total = lines.reduce((t, l) => t + l.units * l.unit_cost, 0);
+  const { data: accounts } = await supabase
+    .from('chart_of_accounts')
+    .select('id')
+    .eq('is_header', false)
+    .eq('status', 'active')
+    .order('account_number')
+    .limit(2);
+  const { error } = await supabase.rpc('upsert_journal_with_lines', {
+    p_entity_id: entity_id,
+    p_journal_date: report!.period_end,
+    p_journal_type: 'adjustment',
+    p_description: `Cost of goods sold by a partner (${STAND_IN_NOTE})`,
+    p_source_type: mine.source_type,
+    p_source_id: reportId,
+    p_status: 'posted',
+    p_metadata: { total, lines },
+    p_line_items: [
+      { account_id: accounts![0].id, debit: Math.abs(total), credit: 0 },
+      { account_id: accounts![1].id, debit: 0, credit: Math.abs(total) },
+    ],
+  });
+  if (error) throw new Error(error.message);
+  return { total };
+}
+
 async function reverseJournal(res: import('node:http').ServerResponse, id: string) {
   const { data: journal } = await supabase
     .from('journals')
@@ -769,6 +821,27 @@ createServer(async (req, res) => {
     if (body.code !== 'e2e-code')
       return send(res, 400, { detail: { reason: 'token_exchange_failed' } });
     return send(res, 200, { status: 'connected', source_id: 'src-bank', upgraded: revolutUpgrade });
+  }
+
+  // A partner report's cost of goods: the entry itself, so the page can show it. The agent's
+  // own rules are covered by its tests.
+  const cost = /^\/partner-sales\/reports\/([^/?]+)\/cost/.exec(req.url ?? '');
+  if (cost && (req.method === 'POST' || req.method === 'DELETE')) {
+    let body = '';
+    req.on('data', chunk => (body += chunk));
+    req.on('end', () => {
+      void partnerCost(req.method!, cost[1], body).then(
+        result => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        },
+        (error: Error) => {
+          res.writeHead(422, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ detail: error.message }));
+        }
+      );
+    });
+    return;
   }
 
   // A partner's message or file read into a draft: always one line short of a size, so the

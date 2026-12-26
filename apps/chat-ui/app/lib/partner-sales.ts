@@ -40,6 +40,20 @@ export interface PartnerReportLine {
   unitPrice: number;
   gross: number;
   yours: number;
+  /** The product's recorded unit cost in GBP, when there is exactly one. */
+  suggestedCost: number | null;
+  /** Why there is no suggestion. */
+  costNote: string | null;
+}
+
+/** Stock before this was restated by hand (the agent's PERPETUAL_COGS_START). */
+export const COST_ENTRIES_FROM = '2026-07-31';
+
+export interface ReportCost {
+  total: number;
+  unitCosts: Record<string, number>;
+  /** The units sold are no longer what the entry was worked out from. */
+  stale: boolean;
 }
 
 export interface PartnerReport {
@@ -53,6 +67,8 @@ export interface PartnerReport {
   /** The name of the message or file it was read from, when one was kept. */
   sourceName: string | null;
   lines: PartnerReportLine[];
+  /** The cost of goods entry in the books, if one has been recorded. */
+  cost: ReportCost | null;
 }
 
 /** The largest file a report can be read from: what the app's server accepts. */

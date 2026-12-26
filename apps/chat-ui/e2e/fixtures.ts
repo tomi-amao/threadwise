@@ -152,6 +152,7 @@ export interface SeedManifest {
     /** The consignment partner on Autumn Layers. */
     partner: {
       id: string;
+      reportId: string;
       name: string;
       productId: string;
       productName: string;
